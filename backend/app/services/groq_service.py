@@ -225,16 +225,29 @@ class GroqService:
         }
         try:
             client = Groq(api_key=api_key.strip())
-            completion = client.chat.completions.create(
-                model=model_name,
-                messages=[
-                    {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT},
-                    {"role": "user", "content": json.dumps(context_payload, ensure_ascii=False)},
-                ],
-                temperature=0.1,
-                max_tokens=700,
-                response_format={"type": "json_object"},
-            )
+            messages = [
+                {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT},
+                {"role": "user", "content": json.dumps(context_payload, ensure_ascii=False)},
+            ]
+            try:
+                completion = client.chat.completions.create(
+                    model=model_name,
+                    messages=messages,
+                    temperature=0.1,
+                    max_tokens=2048,
+                    response_format={"type": "json_object"},
+                )
+            except Exception as first_err:
+                if "json_validate_failed" in str(first_err) or "response_format" in str(first_err):
+                    logger.warning("Retrying Groq extraction without response_format: %s", str(first_err))
+                    completion = client.chat.completions.create(
+                        model=model_name,
+                        messages=messages,
+                        temperature=0.1,
+                        max_tokens=2048,
+                    )
+                else:
+                    raise
             raw_response = completion.choices[0].message.content
             if not raw_response:
                 return None, context_payload, None
