@@ -1,0 +1,537 @@
+import re
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+from app.schemas.sms_schema import SmsIngestRequest, SmsIngestResult, PendingSmsBankConfirmation
+from app.services.drive_storage_service import drive_storage_service
+from app.services.transaction_parser import contains_sensitive_auth_keywords
+from app.services.transaction_classifier import transaction_classifier
+from app.services.duplicate_detector import duplicate_detector
+from app.services.return_service import return_service
+from app.security.credential_encryption import credential_cipher
+
+# Indian DLT transactional/service SMS header pattern ending with -S (e.g. AX-ICICIT-S, AD-HDFCBK-S)
+SMS_TRANSACTIONAL_SENDER_PATTERN = re.compile(
+    r'^[A-Za-z0-9]{2,3}-([A-Za-z0-9]{2,16})-S$',
+    re.IGNORECASE,
+)
+
+# Known bank code fragments -> canonical Bank Account Name
+KNOWN_SMS_BANK_CODES = {
+    "ICICI": "ICICI Bank",
+    "HDFC": "HDFC Bank",
+    "SBI": "SBI",
+    "AXIS": "Axis Bank",
+    "KOTAK": "Kotak Bank",
+    "BOB": "Bank of Baroda",
+    "PNB": "PNB",
+    "INDUS": "IndusInd Bank",
+    "YESB": "Yes Bank",
+    "IDFC": "IDFC First Bank",
+    "CANBNK": "Canara Bank",
+    "UNION": "Union Bank",
+    "FED": "Federal Bank",
+    "PAYTM": "Paytm Payments Bank",
+    "AMZPAY": "Amazon Pay",
+    "AIRTEL": "Airtel Payments Bank",
+    "RBL": "RBL Bank",
+    "SCBANK": "Standard Chartered",
+    "CITI": "Citibank",
+    "HSBC": "HSBC",
+}
+
+
+class SmsService:
+    """
+    Processes transactional SMS messages matching DLT naming format (e.g., AX-ICICIT-S),
+    auto-detects bank names from sender headers (confirming first-time senders with the user),
+    strictly blocks OTP/password messages from LLM, and records capped audit logs.
+    """
+
+    @staticmethod
+    def is_transactional_sms_sender(sender: str) -> bool:
+        if not sender:
+            return False
+        return bool(SMS_TRANSACTIONAL_SENDER_PATTERN.match(sender.strip()))
+
+    @staticmethod
+    def extract_sms_core_code(sender: str) -> str:
+        clean = sender.strip().upper()
+        match = SMS_TRANSACTIONAL_SENDER_PATTERN.match(clean)
+        if match:
+            return match.group(1).upper()
+        return clean
+
+    @classmethod
+    def guess_bank_from_sms_sender(
+        cls,
+        sender: str,
+        user_bank_accounts: Optional[List[Dict[str, Any]]] = None,
+    ) -> tuple[Optional[str], Optional[str]]:
+        """
+        Extracts suggested bank name from SMS header (e.g. AX-ICICIT-S -> ICICI Bank)
+        and checks if it matches an existing user bank account.
+        Returns (suggested_bank_name, matched_existing_bank).
+        """
+        core = cls.extract_sms_core_code(sender)
+        accounts = user_bank_accounts or []
+
+        # 1. Check user's existing bank accounts first
+        matched_existing = None
+        for acc in accounts:
+            acc_name = (acc.get("name") or "").strip()
+            if not acc_name:
+                continue
+            token = re.sub(r'[^A-Z0-9]', '', acc_name.upper().split()[0])
+            if token and len(token) >= 3 and (token in core or core in token):
+                matched_existing = acc_name
+                break
+
+        # 2. Match known bank codes
+        suggested = matched_existing
+        if not suggested:
+            for code_key, canonical in KNOWN_SMS_BANK_CODES.items():
+                if code_key in core:
+                    suggested = canonical
+                    break
+
+        if not suggested:
+            suggested = core.title()
+
+        return suggested, matched_existing
+
+    @staticmethod
+    def build_audit_log(
+        source: str,
+        sender: str,
+        mapped_bank: Optional[str],
+        subject_or_header: str,
+        message_read: str,
+        decision: str,
+        llm_used: bool = False,
+        llm_payload_sent: Optional[Dict[str, Any]] = None,
+        llm_response: Optional[Dict[str, Any]] = None,
+        transaction_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return {
+            "id": f"log_{uuid.uuid4().hex[:10]}",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "source": source,
+            "sender": sender,
+            "mapped_bank": mapped_bank,
+            "subject_or_header": subject_or_header,
+            "message_read": message_read[:400],
+            "decision": decision,
+            "llm_used": llm_used,
+            "llm_payload_sent": llm_payload_sent,
+            "llm_response": llm_response,
+            "transaction_id": transaction_id,
+        }
+
+    def ingest_sms_messages(self, user_email: str, request: SmsIngestRequest) -> SmsIngestResult:
+        is_client_local_mode = request.existing_transactions is not None
+        settings_data = drive_storage_service.get_settings(user_email)
+
+        existing_txns = (
+            list(request.existing_transactions)
+            if request.existing_transactions is not None
+            else drive_storage_service.get_transactions(user_email)
+        )
+        user_bank_accounts = (
+            list(request.user_bank_accounts)
+            if request.user_bank_accounts is not None
+            else drive_storage_service.get_accounts(user_email)
+        )
+        user_categories = (
+            list(request.user_categories)
+            if request.user_categories is not None
+            else drive_storage_service.get_categories(user_email)
+        )
+        pending_source = (
+            list(request.pending_returns)
+            if request.pending_returns is not None
+            else existing_txns
+        )
+        pending_returns_split = return_service.split_pending_returns(pending_source)
+
+        confirmed_sms_map: Dict[str, str] = {
+            k.upper(): v for k, v in drive_storage_service.get_sms_senders(user_email).items()
+        }
+        if request.sms_sender_map:
+            for k, v in request.sms_sender_map.items():
+                if k and v:
+                    confirmed_sms_map[k.strip().upper()] = v.strip()
+
+        user_groq_key = request.groq_api_key.strip() if request.groq_api_key and request.groq_api_key.strip() else None
+        if not user_groq_key and settings_data.get("groq_api_key_encrypted"):
+            try:
+                user_groq_key = credential_cipher.decrypt(settings_data["groq_api_key_encrypted"])
+            except Exception:
+                pass
+        groq_model = settings_data.get("groq_model", "openai/gpt-oss-20b")
+        threshold = settings_data.get("high_confidence_threshold", 0.85)
+
+        matched_format = 0
+        skipped_format = 0
+        blocked_sensitive = 0
+        extracted_count = 0
+        confirmed_count = 0
+        pending_count = 0
+        duplicates_count = 0
+        new_transactions: List[Dict[str, Any]] = []
+        inter_bank_transfers: List[Dict[str, Any]] = []
+        notifications: List[str] = []
+        audit_logs: List[Dict[str, Any]] = []
+        pending_confirm_map: Dict[str, PendingSmsBankConfirmation] = {}
+        seen_msg_ids = set()
+        for t in existing_txns:
+            for k in ("source_message_id", "email_message_id", "paired_source_message_id"):
+                v = str(t.get(k) or "").strip()
+                if v:
+                    seen_msg_ids.add(v)
+
+        for msg in request.messages:
+            raw_sender = msg.sender.strip()
+            body = msg.body.strip()
+
+            # 1. Strict SMS naming format check (e.g. AX-ICICIT-S ending with -S)
+            if not self.is_transactional_sms_sender(raw_sender):
+                skipped_format += 1
+                continue
+
+            matched_format += 1
+
+            # 2. Strict OTP / Password guard (never store, log, or pass to LLM)
+            if contains_sensitive_auth_keywords(f"{raw_sender}\n{body}"):
+                blocked_sensitive += 1
+                continue
+
+            # 3. Skip already-processed message IDs BEFORE calling LLM
+            if msg.id and msg.id in seen_msg_ids:
+                duplicates_count += 1
+                continue
+            if msg.id:
+                seen_msg_ids.add(msg.id)
+
+            # 3. Resolve bank from confirmed SMS map OR detect from header name (first-time confirmation)
+            core_code = self.extract_sms_core_code(raw_sender)
+            mapped_bank = confirmed_sms_map.get(raw_sender.upper()) or confirmed_sms_map.get(core_code)
+            needs_bank_confirm = False
+
+            if not mapped_bank:
+                suggested_bank, matched_existing = self.guess_bank_from_sms_sender(raw_sender, user_bank_accounts)
+                mapped_bank = matched_existing or suggested_bank
+                needs_bank_confirm = True
+
+            # 4. Extract & classify (with LLM trace)
+            trace_out: Dict[str, Any] = {}
+            txn = transaction_classifier.process_transaction_text(
+                text=body,
+                sender_email=raw_sender,
+                message_id=msg.id,
+                user_groq_key=user_groq_key,
+                groq_model=groq_model,
+                auto_confirm_threshold=threshold,
+                mapped_bank_name=mapped_bank,
+                user_bank_accounts=user_bank_accounts,
+                user_categories=user_categories,
+                pending_returns_split=pending_returns_split,
+                source="sms",
+                trace_out=trace_out,
+            )
+
+            if not txn:
+                audit_logs.append(self.build_audit_log(
+                    source="sms",
+                    sender=raw_sender,
+                    mapped_bank=mapped_bank,
+                    subject_or_header=f"SMS from {raw_sender}",
+                    message_read=body,
+                    decision="skipped_non_financial",
+                    llm_used=bool(trace_out.get("llm_used")),
+                    llm_payload_sent=trace_out.get("llm_payload_sent"),
+                    llm_response=trace_out.get("llm_response"),
+                ))
+                continue
+
+            extracted_count += 1
+            is_dup, _ = duplicate_detector.is_duplicate(txn, existing_txns)
+            if is_dup:
+                duplicates_count += 1
+                audit_logs.append(self.build_audit_log(
+                    source="sms",
+                    sender=raw_sender,
+                    mapped_bank=mapped_bank,
+                    subject_or_header=f"SMS from {raw_sender}",
+                    message_read=body,
+                    decision="duplicate",
+                    llm_used=bool(trace_out.get("llm_used")),
+                    llm_payload_sent=trace_out.get("llm_payload_sent"),
+                    llm_response=trace_out.get("llm_response"),
+                ))
+                continue
+
+            txn_dict = txn.to_dict()
+            existing_txns.append(txn_dict)
+            new_transactions.append(txn_dict)
+
+            if needs_bank_confirm:
+                suggested_bank, matched_existing = self.guess_bank_from_sms_sender(raw_sender, user_bank_accounts)
+                if core_code not in pending_confirm_map:
+                    pending_confirm_map[core_code] = PendingSmsBankConfirmation(
+                        sender=raw_sender,
+                        core_code=core_code,
+                        suggested_bank_name=suggested_bank,
+                        matched_existing_bank=matched_existing,
+                        sample_preview=body[:120],
+                        transaction_ids=[txn.id],
+                    )
+                else:
+                    pending_confirm_map[core_code].transaction_ids.append(txn.id)
+
+            if txn.is_inter_bank_transfer:
+                confirmed_count += 1
+                inter_bank_transfers.append(txn_dict)
+                notifications.append(
+                    f"Inter-bank transfer of {txn.currency} {txn.amount:,.2f} "
+                    f"({txn.from_account or txn.account_name or 'Bank'} -> {txn.to_account or 'Bank'}) saved directly from SMS."
+                )
+                decision = "inter_bank_auto_saved"
+            else:
+                if txn.status == "confirmed":
+                    confirmed_count += 1
+                else:
+                    pending_count += 1
+                decision = "passed_to_llm" if trace_out.get("llm_used") else "deterministic_only"
+
+            audit_logs.append(self.build_audit_log(
+                source="sms",
+                sender=raw_sender,
+                mapped_bank=mapped_bank,
+                subject_or_header=f"SMS from {raw_sender}",
+                message_read=body,
+                decision=decision,
+                llm_used=bool(trace_out.get("llm_used")),
+                llm_payload_sent=trace_out.get("llm_payload_sent"),
+                llm_response=trace_out.get("llm_response"),
+                transaction_id=txn.id,
+            ))
+
+        # Pair two-sided inter-bank SMS legs (both same-batch and across separate syncs within 24h)
+        new_transactions, replaced_ids, reversed_prior_txns = self._reconcile_inter_bank_pairs(
+            new_transactions=new_transactions,
+            existing_txns=existing_txns,
+            pending_confirm_map=pending_confirm_map,
+        )
+
+        # Recompute summary counts, inter_bank_transfers, and notifications cleanly after pairing
+        confirmed_count = 0
+        pending_count = 0
+        inter_bank_transfers = []
+        notifications = []
+        for t in new_transactions:
+            if t.get("is_inter_bank_transfer"):
+                confirmed_count += 1
+                inter_bank_transfers.append(t)
+                notifications.append(
+                    f"Inter-bank transfer of {t.get('currency', 'INR')} {float(t.get('amount', 0.0)):,.2f} "
+                    f"({t.get('from_account') or t.get('account_name') or 'Bank'} -> {t.get('to_account') or 'Bank'}) saved directly from SMS."
+                )
+            elif t.get("status") == "confirmed":
+                confirmed_count += 1
+            else:
+                pending_count += 1
+
+        if not is_client_local_mode:
+            if new_transactions or replaced_ids:
+                drive_storage_service.save_transactions(user_email, existing_txns)
+                from app.services.finance_service import finance_service
+                for old_t in reversed_prior_txns:
+                    if old_t.get("status") == "confirmed" or old_t.get("is_inter_bank_transfer"):
+                        rev = dict(old_t)
+                        rev["type"] = "expense" if old_t.get("type") == "income" else "income"
+                        rev["account_balance_after"] = None
+                        rev["status"] = "confirmed"
+                        finance_service.apply_transaction_balance_effect(user_email, rev)
+                for t in inter_bank_transfers:
+                    finance_service.apply_transaction_balance_effect(user_email, t)
+            if audit_logs:
+                drive_storage_service.append_ingestion_logs(user_email, audit_logs)
+
+        return SmsIngestResult(
+            messages_received=len(request.messages),
+            messages_matched_format=matched_format,
+            messages_skipped_format=skipped_format,
+            messages_blocked_sensitive=blocked_sensitive,
+            transactions_extracted=len(new_transactions),
+            transactions_confirmed=confirmed_count,
+            transactions_pending_clarification=pending_count,
+            duplicates_skipped=duplicates_count,
+            inter_bank_transfers_count=len(inter_bank_transfers),
+            inter_bank_transfers=inter_bank_transfers,
+            notifications=notifications,
+            pending_bank_confirmations=list(pending_confirm_map.values()),
+            transactions=new_transactions,
+            replaced_transaction_ids=replaced_ids,
+            audit_logs=audit_logs,
+        )
+
+    @staticmethod
+    def _reconcile_inter_bank_pairs(
+        new_transactions: List[Dict[str, Any]],
+        existing_txns: List[Dict[str, Any]],
+        pending_confirm_map: Dict[str, PendingSmsBankConfirmation],
+    ) -> tuple[List[Dict[str, Any]], List[str], List[Dict[str, Any]]]:
+        """
+        Pairs two-sided SMS legs (e.g. debit ₹100 from ICICI + credit ₹100 to DBS)
+        either in the same sync batch OR across separate syncs within 24 hours,
+        merging them into a single confirmed Inter-Bank Transfer transaction.
+        """
+        if not new_transactions:
+            return new_transactions, [], []
+
+        from datetime import datetime, timedelta
+
+        def _bank(t: Dict[str, Any]) -> str:
+            return (t.get("account_name") or t.get("from_account") or t.get("to_account") or "").strip()
+
+        def _is_debit_leg(t: Dict[str, Any]) -> bool:
+            return (t.get("type") == "expense") or (
+                bool(t.get("is_inter_bank_transfer")) and bool(t.get("from_account")) and not t.get("to_account")
+            )
+
+        def _is_credit_leg(t: Dict[str, Any]) -> bool:
+            return (t.get("type") == "income") or (
+                bool(t.get("is_inter_bank_transfer")) and bool(t.get("to_account")) and not t.get("from_account")
+            )
+
+        def _parse_dt(t: Dict[str, Any]) -> Optional[datetime]:
+            for k in ("date", "created_at"):
+                raw = str(t.get(k) or "").strip()
+                if raw:
+                    try:
+                        return datetime.fromisoformat(raw.replace("Z", "+00:00")).replace(tzinfo=None)
+                    except Exception:
+                        pass
+            return None
+
+        def _within_24h(t1: Dict[str, Any], t2: Dict[str, Any]) -> bool:
+            d1, d2 = _parse_dt(t1), _parse_dt(t2)
+            if d1 is None or d2 is None:
+                return True
+            return abs(d1 - d2) <= timedelta(hours=24)
+
+        def _merge_pair(t_a: Dict[str, Any], t_b: Dict[str, Any]) -> Dict[str, Any]:
+            debit_leg, credit_leg = (t_a, t_b) if _is_debit_leg(t_a) or not _is_debit_leg(t_b) else (t_b, t_a)
+            from_bank = (debit_leg.get("from_account") or _bank(debit_leg)).strip()
+            to_bank = (credit_leg.get("to_account") or _bank(credit_leg)).strip()
+            merged = dict(debit_leg)
+            merged["type"] = "transfer"
+            merged["category"] = "Inter-Bank Transfer"
+            merged["status"] = "confirmed"
+            merged["is_inter_bank_transfer"] = True
+            merged["account_name"] = from_bank
+            merged["from_account"] = from_bank
+            merged["to_account"] = to_bank
+            merged["merchant"] = f"{from_bank} -> {to_bank}"
+            merged["reason"] = f"Inter-bank transfer ({from_bank} to {to_bank})"
+            merged["paired_source_message_id"] = credit_leg.get("source_message_id")
+            merged["confidence"] = max(
+                float(debit_leg.get("confidence", 0.0) or 0.0),
+                float(credit_leg.get("confidence", 0.0) or 0.0),
+                0.95,
+            )
+            merged["needs_clarification"] = False
+            merged["clarification_question"] = None
+            return merged
+
+        new_ids = {t["id"] for t in new_transactions}
+        consumed_ids = set()
+        replaced_ids: List[str] = []
+        reversed_prior_txns: List[Dict[str, Any]] = []
+        merged_results: List[Dict[str, Any]] = []
+
+        # 1. Same-batch pairing
+        for i, t1 in enumerate(new_transactions):
+            if t1["id"] in consumed_ids:
+                continue
+
+            amt1 = round(float(t1.get("amount", 0.0) or 0.0), 2)
+            bank1 = _bank(t1)
+            paired_idx = None
+
+            for j in range(i + 1, len(new_transactions)):
+                t2 = new_transactions[j]
+                if t2["id"] in consumed_ids:
+                    continue
+                amt2 = round(float(t2.get("amount", 0.0) or 0.0), 2)
+                bank2 = _bank(t2)
+                if amt1 <= 0 or amt1 != amt2 or not bank1 or not bank2 or bank1.lower() == bank2.lower():
+                    continue
+                if not _within_24h(t1, t2):
+                    continue
+
+                if (_is_debit_leg(t1) and _is_credit_leg(t2)) or (_is_credit_leg(t1) and _is_debit_leg(t2)):
+                    paired_idx = j
+                    break
+                if t1.get("is_inter_bank_transfer") and (
+                    (t1.get("from_account") or "").lower() in (bank1.lower(), bank2.lower())
+                    or (t1.get("to_account") or "").lower() in (bank1.lower(), bank2.lower())
+                ):
+                    paired_idx = j
+                    break
+
+            if paired_idx is not None:
+                t2 = new_transactions[paired_idx]
+                consumed_ids.add(t2["id"])
+                merged = _merge_pair(t1, t2)
+                merged_results.append(merged)
+                existing_txns[:] = [
+                    merged if x.get("id") == t1["id"] else x
+                    for x in existing_txns
+                    if x.get("id") != t2["id"]
+                ]
+                for conf in pending_confirm_map.values():
+                    if t2["id"] in conf.transaction_ids:
+                        conf.transaction_ids.remove(t2["id"])
+                continue
+
+            # 2. Cross-sync pairing against prior transactions from an earlier sync (within 24h)
+            matched_prior = None
+            for old_t in existing_txns:
+                old_id = old_t.get("id")
+                if not old_id or old_id in new_ids or old_id in replaced_ids:
+                    continue
+                if old_t.get("status") == "rejected":
+                    continue
+                amt_old = round(float(old_t.get("amount", 0.0) or 0.0), 2)
+                bank_old = _bank(old_t)
+                if amt1 <= 0 or amt1 != amt_old or not bank1 or not bank_old or bank1.lower() == bank_old.lower():
+                    continue
+                if not _within_24h(t1, old_t):
+                    continue
+                # If prior txn was an earlier single-leg expense/income, merge into one transfer
+                if not old_t.get("is_inter_bank_transfer") and (
+                    (_is_debit_leg(t1) and _is_credit_leg(old_t))
+                    or (_is_credit_leg(t1) and _is_debit_leg(old_t))
+                ):
+                    matched_prior = old_t
+                    break
+
+            if matched_prior is not None:
+                replaced_ids.append(matched_prior["id"])
+                reversed_prior_txns.append(matched_prior)
+                merged = _merge_pair(t1, matched_prior)
+                merged_results.append(merged)
+                existing_txns[:] = [
+                    merged if x.get("id") == t1["id"] else x
+                    for x in existing_txns
+                    if x.get("id") != matched_prior["id"]
+                ]
+            else:
+                merged_results.append(t1)
+
+        return merged_results, replaced_ids, reversed_prior_txns
+
+
+sms_service = SmsService()

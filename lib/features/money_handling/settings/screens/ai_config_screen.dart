@@ -1,0 +1,221 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/theme/app_colors.dart';
+import '../../../../shared/services/finance_api_service.dart';
+
+class AiConfigScreen extends ConsumerStatefulWidget {
+  const AiConfigScreen({super.key});
+
+  @override
+  ConsumerState<AiConfigScreen> createState() => _AiConfigScreenState();
+}
+
+class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
+  final _keyController = TextEditingController();
+  bool _isLoading = true;
+  bool _isSaving = false;
+  Map<String, dynamic>? _status;
+  String? _testResult;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadStatus();
+  }
+
+  Future<void> _loadStatus() async {
+    setState(() => _isLoading = true);
+    try {
+      final res = await ref.read(financeApiServiceProvider).getAiStatus();
+      setState(() {
+        _status = res;
+        _isLoading = false;
+      });
+    } catch (e) {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _handleSaveKey() async {
+    final key = _keyController.text.trim();
+    if (key.length < 15) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please enter a valid Groq API key (starts with gsk_...)')),
+      );
+      return;
+    }
+
+    setState(() => _isSaving = true);
+    try {
+      await ref.read(financeApiServiceProvider).configureGroqKey(key);
+      _keyController.clear();
+      _loadStatus();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Groq API key verified and encrypted.')),
+      );
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Verification failed: $e')));
+    } finally {
+      setState(() => _isSaving = false);
+    }
+  }
+
+  Future<void> _handleTest() async {
+    setState(() => _testResult = 'Testing connection...');
+    try {
+      final res = await ref.read(financeApiServiceProvider).testGroqKey();
+      setState(() {
+        _testResult = res['success'] == true
+            ? 'Success! Response latency: ${res['latency_ms']}ms'
+            : 'Test failed: ${res['error_message']}';
+      });
+    } catch (e) {
+      setState(() => _testResult = 'Error: $e');
+    }
+  }
+
+  Future<void> _handleRemove() async {
+    await ref.read(financeApiServiceProvider).removeGroqKey();
+    _loadStatus();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Groq API key removed. Regex fallback active.')),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isConfigured = _status?['is_configured'] == true;
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('AI Configuration (BYOK)')),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              padding: const EdgeInsets.all(20),
+              children: [
+                // Info Card
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: const Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.vpn_key_outlined, color: AppColors.primary, size: 20),
+                          SizedBox(width: 8),
+                          Text('Bring Your Own Key (BYOK)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                        ],
+                      ),
+                      SizedBox(height: 8),
+                      Text(
+                        'Provide your personal Groq API key for AI-powered transaction understanding. Your key is encrypted at rest using AES-128 and never exposed to other users or logged.',
+                        style: TextStyle(fontSize: 13, color: AppColors.textSecondary, height: 1.4),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 20),
+
+                // Current Status
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: isConfigured ? AppColors.incomeBackground : AppColors.surfaceVariant,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        isConfigured ? Icons.check_circle_rounded : Icons.info_outline,
+                        color: isConfigured ? AppColors.income : AppColors.textSecondary,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              isConfigured ? 'Groq AI Active' : 'Offline Regex Parsing Active',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                color: isConfigured ? AppColors.income : AppColors.textPrimary,
+                              ),
+                            ),
+                            Text(
+                              isConfigured
+                                  ? 'Key: ${_status?['key_preview'] ?? "***"}'
+                                  : 'Transactions are tracked deterministically without AI.',
+                              style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (isConfigured)
+                        TextButton(
+                          onPressed: _handleRemove,
+                          style: TextButton.styleFrom(foregroundColor: AppColors.expense),
+                          child: const Text('Remove'),
+                        ),
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 24),
+                const Text(
+                  'Enter / Replace Groq API Key',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
+                ),
+                const SizedBox(height: 10),
+
+                TextField(
+                  controller: _keyController,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Groq API Key',
+                    hintText: 'gsk_...',
+                    prefixIcon: Icon(Icons.key),
+                  ),
+                ),
+                const SizedBox(height: 14),
+
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: ElevatedButton(
+                    onPressed: _isSaving ? null : _handleSaveKey,
+                    child: Text(_isSaving ? 'Verifying Key...' : 'Save & Encrypt Key'),
+                  ),
+                ),
+
+                if (isConfigured) ...[
+                  const SizedBox(height: 16),
+                  OutlinedButton.icon(
+                    onPressed: _handleTest,
+                    icon: const Icon(Icons.speed_rounded),
+                    label: const Text('Test Stored Key Connection'),
+                  ),
+                ],
+
+                if (_testResult != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceVariant,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(_testResult!, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500)),
+                  ),
+                ],
+              ],
+            ),
+    );
+  }
+}

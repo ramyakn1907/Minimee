@@ -1,0 +1,27 @@
+# Environment & secrets
+.env
+**/.env
+*.vault
+
+# Backend local data & caches
+backend/.drive_data/
+backend/.vault/
+backend/.pytest_cache/
+**/__pycache__/
+*.py[cod]
+*.sqlite
+*.db
+
+# Frontend / Flutter build & tooling
+frontend/build/
+frontend/.dart_tool/
+frontend/.idea/
+frontend/.flutter-plugins
+frontend/.flutter-plugins-dependencies
+frontend/android/.gradle/
+frontend/android/local.properties
+*.iml
+
+# OS / Editor
+.DS_Store
+Thumbs.db

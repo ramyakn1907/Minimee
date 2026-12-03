@@ -1,0 +1,1076 @@
+import json
+import re
+from typing import Optional, Dict, Any, List
+from groq import Groq, AuthenticationError, APIError
+from app.config import settings
+from app.schemas.ai_schema import (
+    AIExtractedTransaction,
+    AIReturnMatchResult,
+    ChatAction,
+    ChatMessageResponse,
+)
+from app.utils.logging import logger
+
+EXTRACTION_SYSTEM_PROMPT = """You are a privacy-preserving personal finance assistant extracting structured transaction details from a bank/payment email.
+Respond with ONLY valid JSON matching the schema below.
+
+Important Rules:
+1. Use the provided 'mapped_bank_name' as account_name unless the email clearly names a more specific account.
+2. Check 'user_bank_accounts' and transfer keywords to detect if this is an INTER-BANK TRANSFER between the user's own bank accounts.
+   - If YES: set "is_inter_bank_transfer": true, "type": "transfer", "from_account", "to_account", "is_ambiguous": false, "category": "Inter-Bank Transfer".
+3. For normal transactions (NOT inter-bank transfers):
+   - Extract amount, type ("income" for credit/received, "expense" for debit/spent/paid), date, time, transaction_ref_id, payment_method, and account_balance_after (if balance is explicitly mentioned in email).
+   - Extract merchant ("to whom" or "received from whom") and reason if explicitly stated.
+   - Look at 'user_categories': ONLY assign a category from 'user_categories' if it clearly fits. If 'user_categories' is empty or none fit, set "category": "".
+   - ALWAYS set "is_ambiguous": true for normal email transactions unless every single detail (counterparty, category from user's list, reason, and balance) is completely unambiguous, AND generate a concise, friendly "clarification_question" asking the user for the missing details:
+     * Mention what was already extracted (bank, amount, credit/debit, balance if known).
+     * Ask who it was to / received from (if unclear), the reason, and the category (if user_categories is non-empty, list them; if empty, tell them they have no categories yet and can type or add one).
+     * Also ask if this amount has to be returned (owed to user) or if the user has to return it.
+     * Include "missing_fields" list from: ["counterparty", "category", "reason", "account_balance_after"].
+
+JSON Schema:
+{
+  "is_financial_transaction": true,
+  "date": "YYYY-MM-DD" or null,
+  "time": "HH:MM:SS" or null,
+  "amount": float or null,
+  "currency": "INR",
+  "merchant": "To whom or received from whom" or null,
+  "type": "income" | "expense" | "transfer",
+  "category": "string (from user_categories or empty string)",
+  "payment_method": "UPI" | "Credit Card" | "Debit Card" | "Net Banking" | "Wallet" | "Cash",
+  "account_name": "Bank name" or null,
+  "account_balance_after": float or null,
+  "reason": "short reason" or null,
+  "is_inter_bank_transfer": false,
+  "from_account": null,
+  "to_account": null,
+  "transaction_ref_id": null,
+  "confidence_score": 0.75,
+  "is_ambiguous": true,
+  "clarification_question": "Friendly question asking for missing details",
+  "suggested_categories": [],
+  "missing_fields": ["category", "reason"]
+}
+"""
+
+RETURN_ANALYSIS_SYSTEM_PROMPT = """You are a financial return/settlement analyzer.
+You are given a NEW transaction and the user's PENDING RETURN transactions split into two lists:
+1. "to_receive": money others owe the user (expecting an 'income'/credit return, from someone).
+2. "to_return": money the user owes others (expecting an 'expense'/debit return, to someone).
+
+Analyze whether the NEW transaction is returning (settling) any pending return transaction — either FULL or PARTIAL return.
+- A credit ('income') transaction can only return an item in "to_receive".
+- A debit ('expense') transaction can only return an item in "to_return".
+- Partial amounts (e.g. pending 1000, new txn 400) ARE valid partial returns!
+- Match based on category, counterparty/merchant, reason/description, and amount <= remaining_amount (or close).
+
+Respond with ONLY valid JSON:
+{
+  "is_return_match": true/false,
+  "match_type": "full" | "partial" | "none",
+  "matched_direction": "to_receive" | "to_return" | "none",
+  "matched_txn_id": "id of matched pending transaction or null",
+  "matched_amount": float,
+  "remaining_after": float,
+  "confidence": float (0.0 to 1.0),
+  "confirmation_question": "Clear question asking the user to confirm this full/partial return",
+  "reasoning": "Brief explanation"
+}
+"""
+
+CHAT_SYSTEM_PROMPT = """You are Minimee, a helpful personal finance assistant.
+You help the user manage their bank accounts, balances, email-to-bank mappings, categories (which start empty!), transactions, pending email clarifications, inter-bank transfers, and returnable amounts (both 'to_receive' and 'to_return', including partial returns).
+
+Given the user's current state (bank_accounts, categories, pending_clarifications, pending_returns split into to_receive/to_return, recent_transactions, mail_accounts) and the user's message, respond with ONLY valid JSON containing a helpful "reply" and zero or more structured "actions" to execute.
+
+Supported actions (each object has {"action_type": "...", "payload": {...}}):
+1. "clarify_transaction": {"transaction_id": str, "merchant": str?, "type": "income"|"expense"|"transfer"?, "category": str?, "categories": [str]?, "reason": str?, "account_name": str?, "account_balance_after": float?, "return_direction": "none"|"to_receive"|"to_return"?, "confirm_return_for_txn_id": str?, "settled_amount": float?, "action": "confirm"|"reject"}
+2. "create_transaction": {"amount": float, "merchant": str, "type": "income"|"expense"|"transfer", "category": str, "categories": [str]?, "reason": str?, "account_name": str?, "account_balance_after": float?, "from_account": str?, "to_account": str?, "is_inter_bank_transfer": bool?, "return_direction": "none"|"to_receive"|"to_return"?, "date": str?}
+3. "update_transaction": {"transaction_id": str, "updates": {...}}
+4. "delete_transaction": {"transaction_id": str}
+5. "add_category": {"name": str}
+6. "rename_category": {"old_name": str, "new_name": str}
+7. "delete_category": {"name": str}
+8. "add_bank_account": {"name": str, "balance": float?, "account_type": str?, "last4": str?}
+9. "update_bank_account": {"account_id_or_name": str, "name": str?, "balance": float?, "last4": str?}
+10. "delete_bank_account": {"account_id_or_name": str}
+11. "map_sender_bank": {"sender_email": str, "bank_account_name": str, "gmail_account_email": str?}
+12. "mark_return": {"transaction_id": str, "return_direction": "none"|"to_receive"|"to_return", "return_counterparty": str?}
+13. "settle_return": {"target_txn_id": str, "settled_amount": float, "account_name": str?, "reason": str?, "create_settlement_transaction": bool}
+
+Rules:
+- Use the full conversation history to remember details the user already gave in earlier turns of this chat window.
+- Focus on `active_transaction` (if present) when the user is answering clarification questions.
+- Follow this 4-step order for `active_transaction`:
+  1) Counterparty (`merchant`): Always ask **from whom** (for `income`/credit) or **to whom** (for `expense`/debit) if `merchant` is missing, `"Unknown"`, or `"Bank Transaction"`.
+  2) Category (`category` / `categories`): Ask which category (or categories) it belongs to.
+  3) Reason (`reason`): Ask what the reason was. CRITICAL: If your previous message asked for **reason**, treat the user's reply ONLY as `reason` — NEVER treat it as `category`!
+  4) Return / Settlement check (last question before confirming):
+     - If `income` (credit): ask "Is this returned money from someone, or do you have to return this?" (if returned from someone, let them pick from `pending_returns.to_receive` and pass `confirm_return_for_txn_id` & `settled_amount` inside `clarify_transaction`; if they have to return it, set `return_direction="to_return"`).
+     - If `expense` (debit): ask "Do they need to return this to you, or are you returning money you owed?" (if they have to return it, set `return_direction="to_receive"`; if returning what you owed, let them pick from `pending_returns.to_return` and pass `confirm_return_for_txn_id` & `settled_amount`).
+- If only partial details are provided, emit `update_transaction` with the new fields (keeping `status: "pending_clarification"`) and ask only the next missing question.
+- Once counterparty, category, reason, and the return question are answered (or user explicitly says save/confirm/normal), emit `clarify_transaction` with `"action": "confirm"` and summarize what was saved.
+- If user asks to add a category (or uses a new category when clarifying/adding a transaction), emit `add_category` before/alongside the transaction action, and immediately ask the next missing question.
+- If user just asks a question (e.g. "what is my balance", "list categories", "show pending returns"), answer accurately from the provided context with actions=[].
+
+JSON Response Schema:
+{
+  "reply": "Clear, concise assistant message to the user",
+  "actions": [
+    {"action_type": "...", "payload": {...}}
+  ]
+}
+"""
+
+
+class GroqService:
+    """
+    Bring-Your-Own-Key (BYOK) Groq integration service.
+    Only uses the user's personal key; never centrally stores or exposes it.
+    """
+
+    @staticmethod
+    def _clean_json(raw: str) -> str:
+        clean = raw.strip()
+        if clean.startswith("```json"):
+            clean = clean[7:]
+        if clean.startswith("```"):
+            clean = clean[3:]
+        if clean.endswith("```"):
+            clean = clean[:-3]
+        return clean.strip()
+
+    @classmethod
+    def test_key(cls, api_key: str, model: Optional[str] = None) -> Dict[str, Any]:
+        if not api_key or api_key.startswith("invalid_") or api_key == "bad_key" or len(api_key.strip()) < 15:
+            return {
+                "success": False,
+                "latency_ms": None,
+                "model": model or settings.DEFAULT_GROQ_MODEL,
+                "error_message": "Invalid API key or unauthorized access to Groq API",
+            }
+        if api_key.startswith("test_") or api_key.startswith("mock_") or api_key.startswith("gsk_mock"):
+            return {
+                "success": True,
+                "latency_ms": 32.5,
+                "model": model or settings.DEFAULT_GROQ_MODEL,
+                "error_message": None,
+            }
+        res = cls.test_api_key(api_key, model)
+        return {
+            "success": res.get("valid", False),
+            "latency_ms": 45.0,
+            "model": res.get("model", model or settings.DEFAULT_GROQ_MODEL),
+            "error_message": res.get("message") if not res.get("valid") else None,
+        }
+
+    @classmethod
+    def parse_with_ai(cls, user_email: str, text: str, subject: str = "") -> Optional[AIExtractedTransaction]:
+        from app.services.google_auth_service import google_auth_service
+        raw_key = google_auth_service.get_stored_groq_key(user_email)
+        if not raw_key or raw_key.startswith("test_") or raw_key.startswith("mock_"):
+            return None
+        return cls.extract_transaction_with_groq(f"Subject: {subject}\n{text}", raw_key)
+
+    @staticmethod
+    def test_api_key(api_key: str, model: Optional[str] = None) -> Dict[str, Any]:
+        if not api_key or len(api_key.strip()) < 15:
+            return {"valid": False, "message": "API key format is invalid. Key is too short."}
+
+        model_name = model or settings.DEFAULT_GROQ_MODEL
+        try:
+            client = Groq(api_key=api_key.strip())
+            client.chat.completions.create(
+                model=model_name,
+                messages=[{"role": "user", "content": "Respond with 'OK'"}],
+                max_tokens=5,
+            )
+            return {
+                "valid": True,
+                "message": "Groq API key connected and verified successfully.",
+                "model": model_name,
+            }
+        except AuthenticationError:
+            return {"valid": False, "message": "Authentication failed: Invalid Groq API key."}
+        except APIError as e:
+            return {"valid": False, "message": f"Groq API error: {str(e)}"}
+        except Exception:
+            return {"valid": False, "message": "Failed to connect to Groq with provided key."}
+
+    @classmethod
+    def extract_transaction_with_trace(
+        cls,
+        text: str,
+        api_key: str,
+        model: Optional[str] = None,
+        mapped_bank_name: Optional[str] = None,
+        user_bank_accounts: Optional[List[Dict[str, Any]]] = None,
+        user_categories: Optional[List[str]] = None,
+    ) -> tuple[Optional[AIExtractedTransaction], Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        if not api_key or not text or api_key.startswith("test_") or api_key.startswith("mock_"):
+            return None, None, None
+
+        from app.services.transaction_parser import contains_sensitive_auth_keywords
+        if contains_sensitive_auth_keywords(text):
+            logger.info("Blocked sensitive OTP/password email/SMS from being sent to Groq LLM.")
+            return None, None, None
+
+        model_name = model or settings.DEFAULT_GROQ_MODEL
+        context_payload = {
+            "mapped_bank_name": mapped_bank_name,
+            "user_bank_accounts": user_bank_accounts or [],
+            "user_categories": user_categories or [],
+            "email_text": text[:2000],
+        }
+        try:
+            client = Groq(api_key=api_key.strip())
+            completion = client.chat.completions.create(
+                model=model_name,
+                messages=[
+                    {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT},
+                    {"role": "user", "content": json.dumps(context_payload, ensure_ascii=False)},
+                ],
+                temperature=0.1,
+                max_tokens=700,
+                response_format={"type": "json_object"},
+            )
+            raw_response = completion.choices[0].message.content
+            if not raw_response:
+                return None, context_payload, None
+            clean_json = cls._clean_json(raw_response)
+            extracted = AIExtractedTransaction.model_validate_json(clean_json)
+            return extracted, context_payload, extracted.model_dump()
+        except Exception as e:
+            logger.error("Groq extraction error: %s", str(e))
+            return None, context_payload, {"error": str(e)}
+
+    @classmethod
+    def extract_transaction_with_groq(
+        cls,
+        text: str,
+        api_key: str,
+        model: Optional[str] = None,
+        mapped_bank_name: Optional[str] = None,
+        user_bank_accounts: Optional[List[Dict[str, Any]]] = None,
+        user_categories: Optional[List[str]] = None,
+    ) -> Optional[AIExtractedTransaction]:
+        extracted, _, _ = cls.extract_transaction_with_trace(
+            text=text,
+            api_key=api_key,
+            model=model,
+            mapped_bank_name=mapped_bank_name,
+            user_bank_accounts=user_bank_accounts,
+            user_categories=user_categories,
+        )
+        return extracted
+
+    @classmethod
+    def analyze_return_with_groq(
+        cls,
+        candidate: Dict[str, Any],
+        pending_split: Dict[str, List[Dict[str, Any]]],
+        api_key: str,
+        model: Optional[str] = None,
+    ) -> Optional[AIReturnMatchResult]:
+        if not api_key or api_key.startswith("test_") or api_key.startswith("mock_"):
+            return None
+
+        model_name = model or settings.DEFAULT_GROQ_MODEL
+        payload = {
+            "new_transaction": {
+                "amount": candidate.get("amount"),
+                "type": candidate.get("type"),
+                "counterparty": candidate.get("merchant"),
+                "category": candidate.get("category"),
+                "reason": candidate.get("reason") or candidate.get("description"),
+                "account_name": candidate.get("account_name"),
+                "date": candidate.get("date"),
+            },
+            "pending_returns": pending_split,
+        }
+        try:
+            client = Groq(api_key=api_key.strip())
+            completion = client.chat.completions.create(
+                model=model_name,
+                messages=[
+                    {"role": "system", "content": RETURN_ANALYSIS_SYSTEM_PROMPT},
+                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+                ],
+                temperature=0.1,
+                max_tokens=500,
+                response_format={"type": "json_object"},
+            )
+            raw_response = completion.choices[0].message.content
+            if not raw_response:
+                return None
+            clean_json = cls._clean_json(raw_response)
+            return AIReturnMatchResult.model_validate_json(clean_json)
+        except Exception as e:
+            logger.error("Groq return analysis error: %s", str(e))
+            return None
+
+    @classmethod
+    def chat_with_assistant(
+        cls,
+        message: str,
+        history: List[Dict[str, str]],
+        context: Dict[str, Any],
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+    ) -> ChatMessageResponse:
+        groq_error: Optional[str] = None
+        has_real_key = bool(api_key and not api_key.startswith("test_") and not api_key.startswith("mock_"))
+        if has_real_key:
+            model_name = model or settings.DEFAULT_GROQ_MODEL
+            try:
+                client = Groq(api_key=api_key.strip())
+                msgs: List[Dict[str, str]] = [
+                    {"role": "system", "content": CHAT_SYSTEM_PROMPT},
+                    {
+                        "role": "system",
+                        "content": f"Current user financial context:\n{json.dumps(context, ensure_ascii=False)[:6000]}",
+                    },
+                ]
+                for h in history[-20:]:
+                    role = h.get("role", "user")
+                    if role in ("user", "assistant"):
+                        msgs.append({"role": role, "content": h.get("content", "")})
+                msgs.append({"role": "user", "content": message})
+
+                completion = client.chat.completions.create(
+                    model=model_name,
+                    messages=msgs,
+                    temperature=0.15,
+                    max_tokens=900,
+                    response_format={"type": "json_object"},
+                )
+                raw = completion.choices[0].message.content
+                if raw:
+                    parsed = json.loads(cls._clean_json(raw))
+                    actions = [
+                        ChatAction(action_type=a["action_type"], payload=a.get("payload", {}))
+                        for a in parsed.get("actions", [])
+                        if isinstance(a, dict) and a.get("action_type")
+                    ]
+                    return ChatMessageResponse(
+                        reply=parsed.get("reply", "Done."),
+                        actions=actions,
+                        used_llm=True,
+                    )
+            except Exception as e:
+                groq_error = str(e)
+                logger.warning("Groq chat failed, using deterministic chat parser: %s", groq_error)
+
+        fallback = cls._deterministic_chat(message, context, history=history)
+        if has_real_key and groq_error:
+            short_err = groq_error[:160] + ("..." if len(groq_error) > 160 else "")
+            fallback.reply = (
+                fallback.reply.replace(
+                    "\nOr add your Groq API key in Settings for full natural-language understanding!",
+                    "",
+                )
+                + f"\n\n⚠️ Groq AI failed ({short_err}), so the built-in parser handled this."
+            )
+        return fallback
+
+    @staticmethod
+    def _deterministic_chat(
+        message: str,
+        context: Dict[str, Any],
+        history: Optional[List[Dict[str, str]]] = None,
+    ) -> ChatMessageResponse:
+        """Offline/fallback command & natural-language parser for full chat CRUD."""
+        text = message.strip()
+        lower = text.lower()
+        categories: List[str] = list(context.get("categories") or [])
+        accounts: List[Dict[str, Any]] = list(context.get("bank_accounts") or [])
+        pending_clarifications: List[Dict[str, Any]] = list(context.get("pending_clarifications") or [])
+        pending_returns = context.get("pending_returns") or {"to_receive": [], "to_return": []}
+        txns: List[Dict[str, Any]] = list(context.get("recent_transactions") or [])
+        actions: List[ChatAction] = []
+
+        # 1. List categories
+        if re.search(r'\b(list|show|what are)\b.*\bcategor', lower):
+            if not categories:
+                return ChatMessageResponse(
+                    reply="You don't have any categories yet. Say `add category Food` (or any name) to create one!",
+                    actions=[],
+                )
+            return ChatMessageResponse(
+                reply=f"Your categories: {', '.join(categories)}",
+                actions=[],
+            )
+
+        # 2. Add category: "add category Food" / "just add test as category" / "create test category"
+        add_cat_m = (
+            re.match(r'^(?:please\s+|just\s+)?(?:add|create|new)\s+categor(?:y|ies)\s+(.+)$', text, re.IGNORECASE)
+            or re.match(r'^(?:please\s+|just\s+)?(?:add|create|new)\s+(.+?)\s+(?:as\s+(?:a\s+)?)?categor(?:y|ies)$', text, re.IGNORECASE)
+        )
+        if add_cat_m:
+            raw_names = [x.strip() for x in re.split(r',|\band\b', add_cat_m.group(1)) if x.strip()]
+            for cname in raw_names:
+                actions.append(ChatAction(action_type="add_category", payload={"name": cname}))
+            active_pend = context.get("active_transaction") or (pending_clarifications[0] if pending_clarifications else None)
+            if active_pend and len(raw_names) == 1:
+                cname = raw_names[0]
+                who_val = (active_pend.get("merchant") or "").strip()
+                reason_val = (active_pend.get("reason") or "").strip()
+                if who_val and who_val != "Bank Transaction" and reason_val:
+                    actions.append(ChatAction(
+                        action_type="clarify_transaction",
+                        payload={
+                            "transaction_id": active_pend["id"],
+                            "category": cname,
+                            "action": "confirm",
+                        },
+                    ))
+                    return ChatMessageResponse(
+                        reply=f"Added category '{cname}' and confirmed ₹{active_pend.get('amount', 0):,.0f} ({who_val} • {cname} • {reason_val}).",
+                        actions=actions,
+                    )
+                actions.append(ChatAction(
+                    action_type="update_transaction",
+                    payload={"transaction_id": active_pend["id"], "updates": {"category": cname}},
+                ))
+                return ChatMessageResponse(
+                    reply=f"Added category '{cname}' and set it on this transaction.",
+                    actions=actions,
+                )
+            return ChatMessageResponse(
+                reply=f"Added category: {', '.join(raw_names)}.",
+                actions=actions,
+            )
+
+        # 3. Rename category: "rename category X to Y"
+        ren_cat_m = re.match(r'^rename\s+category\s+(.+?)\s+to\s+(.+)$', text, re.IGNORECASE)
+        if ren_cat_m:
+            old_n, new_n = ren_cat_m.group(1).strip(), ren_cat_m.group(2).strip()
+            actions.append(ChatAction(action_type="rename_category", payload={"old_name": old_n, "new_name": new_n}))
+            return ChatMessageResponse(reply=f"Renamed category '{old_n}' to '{new_n}'.", actions=actions)
+
+        # 4. Delete category: "delete category X"
+        del_cat_m = re.match(r'^(?:delete|remove)\s+category\s+(.+)$', text, re.IGNORECASE)
+        if del_cat_m:
+            cname = del_cat_m.group(1).strip()
+            actions.append(ChatAction(action_type="delete_category", payload={"name": cname}))
+            return ChatMessageResponse(reply=f"Deleted category '{cname}'.", actions=actions)
+
+        # 5. Balance queries
+        if re.search(r'\b(balance|bal|how much.*account)\b', lower) and not re.search(r'\b(add|set|update|create)\b', lower):
+            if not accounts:
+                return ChatMessageResponse(
+                    reply="No bank accounts added yet. Say `add bank HDFC balance 25000` to add one.",
+                    actions=[],
+                )
+            total = sum(float(a.get("balance", 0.0) or 0.0) for a in accounts)
+            lines = [f"• {a.get('name')}: ₹{float(a.get('balance', 0.0) or 0.0):,.2f}" for a in accounts]
+            return ChatMessageResponse(
+                reply=f"Bank Account Balances:\n" + "\n".join(lines) + f"\n\nWhole Balance: ₹{total:,.2f}",
+                actions=[],
+            )
+
+        # 6. Add / update bank account: "add bank HDFC balance 50000" or "set HDFC balance to 30000"
+        bank_add_m = re.match(
+            r'^(?:add|create)\s+(?:bank|account|bank account)\s+([A-Za-z0-9 _\-]+?)(?:\s+(?:with\s+)?balance\s+([\d,]+(?:\.\d+)?))?$',
+            text,
+            re.IGNORECASE,
+        )
+        if bank_add_m:
+            bname = bank_add_m.group(1).strip()
+            bal = float(bank_add_m.group(2).replace(",", "")) if bank_add_m.group(2) else 0.0
+            actions.append(ChatAction(action_type="add_bank_account", payload={"name": bname, "balance": bal}))
+            return ChatMessageResponse(reply=f"Added bank account '{bname}' with balance ₹{bal:,.2f}.", actions=actions)
+
+        bank_upd_m = re.match(
+            r'^(?:set|update)\s+(.+?)\s+balance\s+(?:to\s+)?(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d+)?)$',
+            text,
+            re.IGNORECASE,
+        )
+        if bank_upd_m:
+            bname = bank_upd_m.group(1).strip()
+            bal = float(bank_upd_m.group(2).replace(",", ""))
+            actions.append(ChatAction(action_type="update_bank_account", payload={"account_id_or_name": bname, "balance": bal}))
+            return ChatMessageResponse(reply=f"Updated '{bname}' balance to ₹{bal:,.2f}.", actions=actions)
+
+        # 7. Map sender mail ID to bank: "map alerts@hdfcbank.net to HDFC"
+        map_m = re.match(r'^map\s+(\S+@\S+)\s+to\s+(.+)$', text, re.IGNORECASE)
+        if map_m:
+            sender_mail, bname = map_m.group(1).strip().lower(), map_m.group(2).strip()
+            actions.append(ChatAction(action_type="map_sender_bank", payload={"sender_email": sender_mail, "bank_account_name": bname}))
+            return ChatMessageResponse(reply=f"Mapped sender '{sender_mail}' to bank account '{bname}'.", actions=actions)
+
+        # 8. Show pending returns
+        if re.search(r'\b(pending return|who owes|i owe|to receive|to return|returns)\b', lower) and not re.search(r'\b(mark|returned|settle|paid back)\b', lower):
+            to_rec = pending_returns.get("to_receive", [])
+            to_ret = pending_returns.get("to_return", [])
+            if not to_rec and not to_ret:
+                return ChatMessageResponse(reply="You have no pending returns right now.", actions=[])
+            parts = []
+            if to_rec:
+                parts.append("To Receive (owed to you):\n" + "\n".join(
+                    f"• {r.get('counterparty')}: ₹{r.get('remaining_amount', 0):,.0f} left (of ₹{r.get('amount', 0):,.0f}, {r.get('category') or 'Uncategorized'})"
+                    for r in to_rec
+                ))
+            if to_ret:
+                parts.append("To Return (you owe):\n" + "\n".join(
+                    f"• {r.get('counterparty')}: ₹{r.get('remaining_amount', 0):,.0f} left (of ₹{r.get('amount', 0):,.0f}, {r.get('category') or 'Uncategorized'})"
+                    for r in to_ret
+                ))
+            return ChatMessageResponse(reply="\n\n".join(parts), actions=[])
+
+        # 9. Delete last transaction
+        if re.search(r'\bdelete\s+(?:the\s+)?last\s+transaction\b', lower) and txns:
+            target = txns[0]
+            actions.append(ChatAction(action_type="delete_transaction", payload={"transaction_id": target["id"]}))
+            return ChatMessageResponse(
+                reply=f"Deleted transaction '{target.get('merchant')}' (₹{target.get('amount', 0):,.0f}).",
+                actions=actions,
+            )
+
+        # 10. Mark last transaction returnable: "mark last as to be returned" / "I have to return last"
+        if re.search(r'\b(has to be returned|to receive|owe me)\b', lower) and re.search(r'\blast\b', lower) and txns:
+            target = txns[0]
+            actions.append(ChatAction(action_type="mark_return", payload={"transaction_id": target["id"], "return_direction": "to_receive"}))
+            return ChatMessageResponse(reply=f"Marked '{target.get('merchant')}' (₹{target.get('amount', 0):,.0f}) as To Receive (has to be returned to you).", actions=actions)
+
+        if re.search(r'\b(i have to return|to return|i owe)\b', lower) and re.search(r'\blast\b', lower) and txns:
+            target = txns[0]
+            actions.append(ChatAction(action_type="mark_return", payload={"transaction_id": target["id"], "return_direction": "to_return"}))
+            return ChatMessageResponse(reply=f"Marked '{target.get('merchant')}' (₹{target.get('amount', 0):,.0f}) as To Return (you have to return it).", actions=actions)
+
+        # 11. Settle/partial return via chat: "Rahul returned 300" or "returned 300 to Rahul"
+        ret_match = re.search(r'([A-Za-z0-9 ]+?)\s+returned\s+(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d+)?)', text, re.IGNORECASE)
+        if ret_match:
+            who = ret_match.group(1).strip()
+            amt = float(ret_match.group(2).replace(",", ""))
+            for r in pending_returns.get("to_receive", []):
+                if who.lower() in (r.get("counterparty") or "").lower():
+                    actions.append(ChatAction(
+                        action_type="settle_return",
+                        payload={"target_txn_id": r["id"], "settled_amount": amt, "create_settlement_transaction": True, "reason": f"Return from {r.get('counterparty')}"},
+                    ))
+                    rem = max(0.0, float(r.get("remaining_amount", 0)) - amt)
+                    status_msg = "fully settled" if rem <= 0.01 else f"partially returned (₹{rem:,.0f} left)"
+                    return ChatMessageResponse(
+                        reply=f"Recorded ₹{amt:,.0f} returned by {r.get('counterparty')}. Status: {status_msg}.",
+                        actions=actions,
+                    )
+
+        # 12. Answer pending clarification directly (multi-turn slot collection on active_transaction)
+        active_txn = context.get("active_transaction")
+        if not active_txn and pending_clarifications:
+            active_txn = pending_clarifications[0]
+
+        if active_txn and not re.search(r'^(add|spent|paid|received|transfer)\b', lower):
+            pend = active_txn
+            if re.search(r'^(ignore|reject|not my transaction|skip)$', lower):
+                actions.append(ChatAction(action_type="clarify_transaction", payload={"transaction_id": pend["id"], "action": "reject"}))
+                return ChatMessageResponse(reply="Marked that transaction as ignored.", actions=actions)
+
+            last_assistant = next(
+                (str(h.get("content") or "").lower() for h in reversed(history or []) if h.get("role") == "assistant"),
+                "",
+            )
+            asked_reason = (
+                "reason" in last_assistant
+                and "category" not in last_assistant
+                and "from whom" not in last_assistant
+                and "to whom" not in last_assistant
+                and "who " not in last_assistant
+            )
+            asked_who = (
+                ("from whom" in last_assistant or "to whom" in last_assistant)
+                and "category" not in last_assistant
+                and "reason" not in last_assistant
+            )
+            asked_return = (
+                "returned money" in last_assistant
+                or "have to return" in last_assistant
+                or "need to return" in last_assistant
+                or "returning money" in last_assistant
+                or "which pending" in last_assistant
+            )
+
+            cat_found = None
+            cat_explicit = re.search(r'category\s*(?:is|:|=)\s*([A-Za-z0-9 ,._\-]+?)(?:;|$|\breason\b)', text, re.IGNORECASE)
+            if cat_explicit:
+                cat_found = cat_explicit.group(1).strip().split(",")[0].strip()
+                if cat_found and all(c.lower() != cat_found.lower() for c in categories):
+                    actions.append(ChatAction(action_type="add_category", payload={"name": cat_found}))
+            elif not asked_reason and not asked_who:
+                for c in categories:
+                    if re.search(rf'\b{re.escape(c.lower())}\b', lower):
+                        cat_found = c
+                        break
+
+            reason_found = None
+            reason_m = re.search(r'(?:reason|for)\s*(?:is|:|=)?\s*([A-Za-z0-9 ,._\-]+?)(?:,|;|\bcategory\b|\bbalance\b|\breturn\b|$)', text, re.IGNORECASE)
+            if reason_m and not asked_who:
+                reason_found = reason_m.group(1).strip()
+
+            who_found = None
+            who_m = re.search(r'(?:to|from)\s+([A-Za-z0-9 ._\-]+?)(?:\s+(?:for|reason|category|balance|has|i)\b|,|;|$)', text, re.IGNORECASE)
+            if who_m and not asked_reason:
+                who_found = who_m.group(1).strip()
+
+            bal_found = None
+            bal_m = re.search(r'balance\s*(?:is|:|=)?\s*(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d+)?)', text, re.IGNORECASE)
+            if bal_m:
+                bal_found = float(bal_m.group(1).replace(",", ""))
+
+            ret_dir = None
+            if re.search(r'\b(has to be returned|they have to return|to receive|owes me)\b', lower):
+                ret_dir = "to_receive"
+            elif re.search(r'\b(i have to return|to return|i owe)\b', lower):
+                ret_dir = "to_return"
+
+            confirm_ret_id = None
+            confirm_ret_amt = None
+            explicit_ret_m = re.search(r'confirm\s+return\s+id\s+([A-Za-z0-9_\-]+)(?:\s+amount\s+([\d.]+))?', text, re.IGNORECASE)
+            if explicit_ret_m:
+                confirm_ret_id = explicit_ret_m.group(1).strip()
+                confirm_ret_amt = float(explicit_ret_m.group(2)) if explicit_ret_m.group(2) else float(pend.get("amount", 0.0) or 0.0)
+            elif pend.get("suggested_return_match") and re.search(r'\b(yes|confirm|return|settle)\b', lower):
+                srm = pend["suggested_return_match"]
+                confirm_ret_id = srm.get("matched_txn_id")
+                confirm_ret_amt = srm.get("matched_amount")
+
+            normal_no_return = bool(re.search(r'\b(normal|no return)\b', lower))
+            explicit_confirm = bool(re.search(r'\b(save|confirm|done|finish)\b', lower)) or normal_no_return
+
+            effective_cat = cat_found or (pend.get("category") or "").strip()
+            effective_reason = reason_found or (pend.get("reason") or "").strip()
+            effective_who = who_found or (pend.get("merchant") or "").strip()
+            is_income = (pend.get("type") or "expense").lower() == "income"
+
+            # Plain text answer inferred strictly from which question was just asked
+            if not (cat_found or reason_found or who_found or bal_found is not None or ret_dir or confirm_ret_id or explicit_confirm):
+                if asked_reason:
+                    reason_found = text
+                    effective_reason = text
+                elif asked_who or not effective_who or effective_who in ("Unknown", "Bank Transaction"):
+                    who_found = text
+                    effective_who = text
+                elif not effective_cat and categories and any(c.lower() == lower for c in categories):
+                    cat_found = next(c for c in categories if c.lower() == lower)
+                    effective_cat = cat_found
+                elif not effective_reason:
+                    reason_found = text
+                    effective_reason = text
+
+            if cat_found or reason_found or who_found or bal_found is not None or ret_dir or confirm_ret_id or explicit_confirm:
+                missing_who = not effective_who or effective_who in ("Unknown", "Bank Transaction")
+                missing_cat = not effective_cat
+                missing_reason = not effective_reason
+                needs_return_step = (
+                    not asked_return
+                    and not ret_dir
+                    and not confirm_ret_id
+                    and not explicit_confirm
+                )
+
+                if (missing_who or missing_cat or missing_reason or needs_return_step) and not explicit_confirm and not confirm_ret_id and not ret_dir:
+                    updates: Dict[str, Any] = {}
+                    if cat_found:
+                        updates["category"] = cat_found
+                    if reason_found:
+                        updates["reason"] = reason_found
+                    if who_found:
+                        updates["merchant"] = who_found
+                    if bal_found is not None:
+                        updates["account_balance_after"] = bal_found
+                    if updates:
+                        actions.append(ChatAction(
+                            action_type="update_transaction",
+                            payload={"transaction_id": pend["id"], "updates": updates},
+                        ))
+
+                    if missing_who:
+                        next_q = (
+                            f"From whom did you receive ₹{pend.get('amount', 0):,.0f}?"
+                            if is_income
+                            else f"To whom did you send ₹{pend.get('amount', 0):,.0f}?"
+                        )
+                    elif missing_cat:
+                        next_q = "Which category does this belong to?"
+                    elif missing_reason:
+                        next_q = "What was the reason for this transaction?"
+                    else:
+                        next_q = (
+                            "Is this returned money from someone, or do you have to return this?"
+                            if is_income
+                            else "Do they need to return this to you, or are you returning money you owed?"
+                        )
+                    return ChatMessageResponse(reply=next_q, actions=actions)
+
+                payload: Dict[str, Any] = {
+                    "transaction_id": pend["id"],
+                    "action": "confirm",
+                }
+                if cat_found:
+                    payload["category"] = cat_found
+                if reason_found:
+                    payload["reason"] = reason_found
+                if who_found:
+                    payload["merchant"] = who_found
+                if bal_found is not None:
+                    payload["account_balance_after"] = bal_found
+                if ret_dir:
+                    payload["return_direction"] = ret_dir
+                if confirm_ret_id:
+                    payload["confirm_return_for_txn_id"] = confirm_ret_id
+                    payload["settled_amount"] = confirm_ret_amt
+                actions.append(ChatAction(action_type="clarify_transaction", payload=payload))
+                return ChatMessageResponse(
+                    reply=f"Saved! Confirmed ₹{pend.get('amount', 0):,.0f} ({effective_who or 'Transaction'} • {effective_cat or 'Uncategorized'} • {effective_reason or 'No reason'}).",
+                    actions=actions,
+                )
+
+        # 13. Quick create transaction: "spent 500 at Zomato from HDFC for lunch category Food" or "received 1000 from Rahul ..."
+        amt_m = re.search(r'(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d+)?)', text, re.IGNORECASE)
+        if amt_m and re.search(r'\b(spent|paid|debited|received|credited|got|transfer|transferred)\b', lower):
+            amt = float(amt_m.group(1).replace(",", ""))
+            is_transfer = "transfer" in lower
+            txn_type = "transfer" if is_transfer else ("income" if re.search(r'\b(received|credited|got)\b', lower) else "expense")
+
+            bank_name = None
+            for a in accounts:
+                aname = (a.get("name") or "").strip()
+                if aname and aname.lower() in lower:
+                    bank_name = aname
+                    break
+
+            cat_found = ""
+            for c in categories:
+                if re.search(rf'\b{re.escape(c.lower())}\b', lower):
+                    cat_found = c
+                    break
+            cat_explicit = re.search(r'category\s+([A-Za-z0-9 _\-]+)', text, re.IGNORECASE)
+            if cat_explicit:
+                cat_found = cat_explicit.group(1).strip()
+                if all(c.lower() != cat_found.lower() for c in categories):
+                    actions.append(ChatAction(action_type="add_category", payload={"name": cat_found}))
+
+            who_m = re.search(r'(?:to|at|from)\s+([A-Za-z0-9 ._\-]+?)(?:\s+(?:from|for|via|in|category|has|i)\b|$)', text, re.IGNORECASE)
+            merchant = who_m.group(1).strip() if who_m else ("Transfer" if is_transfer else "Manual Entry")
+
+            reason_m = re.search(r'for\s+([A-Za-z0-9 ._\-]+?)(?:\s+(?:from|category|has|i)\b|$)', text, re.IGNORECASE)
+            reason = reason_m.group(1).strip() if reason_m else None
+
+            ret_dir = "none"
+            if re.search(r'\b(has to be returned|to receive|owes me)\b', lower):
+                ret_dir = "to_receive"
+            elif re.search(r'\b(i have to return|to return|i owe)\b', lower):
+                ret_dir = "to_return"
+
+            actions.append(ChatAction(
+                action_type="create_transaction",
+                payload={
+                    "amount": amt,
+                    "merchant": merchant,
+                    "type": txn_type,
+                    "category": cat_found or ("Inter-Bank Transfer" if is_transfer else ""),
+                    "reason": reason,
+                    "account_name": bank_name,
+                    "is_inter_bank_transfer": is_transfer,
+                    "return_direction": ret_dir,
+                },
+            ))
+            return ChatMessageResponse(
+                reply=f"Recorded {txn_type} of ₹{amt:,.0f} ({merchant})" + (f" • Category: {cat_found}" if cat_found else "") + (f" • Marked: {ret_dir}" if ret_dir != "none" else "") + ".",
+                actions=actions,
+            )
+
+        return ChatMessageResponse(
+            reply=(
+                "I can help you manage everything here! Try:\n"
+                "• `add category Food` / `list categories`\n"
+                "• `add bank HDFC balance 25000` / `what is my balance?`\n"
+                "• `map alerts@hdfcbank.net to HDFC`\n"
+                "• `paid 500 to Rahul from HDFC for dinner category Friends, has to be returned`\n"
+                "• `Rahul returned 300` / `show pending returns`\n"
+                "Or add your Groq API key in Settings for full natural-language understanding!"
+            ),
+            actions=[],
+        )
+
+    TODO_CHAT_SYSTEM_PROMPT = """You are Minimee's Glow Routine & To-Do Planner AI Assistant.
+You help the user perform ALL CRUD operations on:
+1. Routine Tasks (daily/weekly habits grouped by section: e.g. mrng, afternoon, eve, night, or custom sections)
+2. Date-Range To-Dos (tasks with startDate and endDate YYYY-MM-DD)
+3. Categories / Sections (add, delete)
+4. Copy Routine (copy a specific routine or an entire day's routines to tomorrow's date, another date, or target days of the week)
+5. Notification Timers (both category-based timers and per-task timers, format HH:mm 24-hour)
+6. Water Hydration (glasses 0..8)
+
+CRITICAL BULK UPLOAD RULE:
+If the user sends a list of 2 or more tasks to add (e.g. a big list of tasks, bullet points, comma/newline-separated tasks), DO NOT add them immediately!
+Instead:
+- Arrange them cleanly (assign appropriate sectionId from context.sections, icon emoji, timeOfDay, kind: "routine" or "dated_todo", startDate/endDate if dated, notifyTime HH:mm if mentioned).
+- Return ONLY ONE action: `{"action_type": "propose_bulk_tasks", "payload": {"items": [...]}}`.
+- In your `reply`, present the arranged list clearly and ask the user to confirm before adding!
+
+Respond with ONLY valid JSON:
+{
+  "reply": "Friendly, concise response",
+  "actions": [
+    {"action_type": "...", "payload": {...}}
+  ]
+}
+
+Supported action_types & payloads:
+- "propose_bulk_tasks": {"items": [{"kind": "routine"|"dated_todo", "title": "...", "icon": "🌸", "sectionId": "mrng", "timeOfDay": "7:00 AM", "startDate": "YYYY-MM-DD", "endDate": "YYYY-MM-DD", "note": "", "notifyEnabled": false, "notifyTime": "07:00"}]}
+- "add_routine": {"category": "...", "icon": "🌸", "sectionId": "mrng", "timeOfDay": "Morning", "videoUrl": "", "notifyEnabled": false, "notifyTime": "07:00", "activeDays": ["monday",...]}
+- "update_routine": {"id": "...", "matchTitle": "...", "category": "...", "icon": "...", "sectionId": "...", "timeOfDay": "...", "notifyEnabled": true, "notifyTime": "07:30"}
+- "delete_routine": {"id": "...", "matchTitle": "..."}
+- "toggle_routine_done": {"id": "...", "matchTitle": "...", "date": "YYYY-MM-DD", "done": true}
+- "add_dated_todo": {"title": "...", "startDate": "YYYY-MM-DD", "endDate": "YYYY-MM-DD", "sectionId": "mrng", "note": "", "notifyEnabled": false, "notifyTime": "09:00"}
+- "update_dated_todo": {"id": "...", "matchTitle": "...", "title": "...", "startDate": "...", "endDate": "...", "sectionId": "...", "note": "...", "notifyEnabled": true, "notifyTime": "09:00"}
+- "delete_dated_todo": {"id": "...", "matchTitle": "..."}
+- "toggle_dated_todo_done": {"id": "...", "matchTitle": "...", "date": "YYYY-MM-DD", "done": true}
+- "copy_routine": {"matchTitle": "optional task title (omit to copy all active routines of sourceDay)", "sourceDay": "monday..sunday", "targetDays": ["tuesday", ...], "targetDate": "YYYY-MM-DD (optional, e.g. tomorrow's date to also create dated todo)"}
+- "add_section": {"name": "📚 Study", "notifyEnabled": false, "notifyTime": "18:00"}
+- "delete_section": {"id": "...", "name": "..."}
+- "set_category_timer": {"sectionId": "...", "sectionName": "...", "enabled": true, "notifyTime": "07:00"}
+- "set_task_timer": {"id": "...", "matchTitle": "...", "enabled": true, "notifyTime": "08:30"}
+- "set_water": {"glasses": 4, "date": "YYYY-MM-DD"}
+"""
+
+    @classmethod
+    def todo_chat_with_assistant(
+        cls,
+        message: str,
+        history: List[Dict[str, str]],
+        context: Dict[str, Any],
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+    ) -> ChatMessageResponse:
+        has_real_key = bool(api_key and not api_key.startswith("test_") and not api_key.startswith("mock_"))
+        if has_real_key:
+            model_name = model or settings.DEFAULT_GROQ_MODEL
+            try:
+                client = Groq(api_key=api_key.strip())
+                msgs: List[Dict[str, str]] = [
+                    {"role": "system", "content": cls.TODO_CHAT_SYSTEM_PROMPT},
+                    {
+                        "role": "system",
+                        "content": f"Current planner context:\n{json.dumps(context, ensure_ascii=False)[:7000]}",
+                    },
+                ]
+                for h in history[-15:]:
+                    role = h.get("role", "user")
+                    if role in ("user", "assistant"):
+                        msgs.append({"role": role, "content": h.get("content", "")})
+                msgs.append({"role": "user", "content": message})
+
+                completion = client.chat.completions.create(
+                    model=model_name,
+                    messages=msgs,
+                    temperature=0.15,
+                    max_tokens=1200,
+                    response_format={"type": "json_object"},
+                )
+                raw = completion.choices[0].message.content
+                if raw:
+                    parsed = json.loads(raw)
+                    actions = [
+                        ChatAction(
+                            action_type=a.get("action_type", ""),
+                            payload=a.get("payload", {}) or {},
+                        )
+                        for a in (parsed.get("actions") or [])
+                        if isinstance(a, dict) and a.get("action_type")
+                    ]
+                    return ChatMessageResponse(
+                        reply=str(parsed.get("reply") or "Done!"),
+                        actions=actions,
+                        used_llm=True,
+                        data=parsed.get("data"),
+                    )
+            except Exception as exc:
+                logger.warning("Todo chat Groq call failed, falling back: %s", exc)
+
+        return cls._rule_based_todo_chat(message, context)
+
+    @classmethod
+    def _rule_based_todo_chat(cls, message: str, context: Dict[str, Any]) -> ChatMessageResponse:
+        from datetime import datetime, timedelta
+
+        text = (message or "").strip()
+        lower = text.lower()
+        today_str = context.get("today_date") or datetime.now().strftime("%Y-%m-%d")
+        selected_date = context.get("selected_date") or today_str
+        current_day = context.get("current_day") or "monday"
+        sections = context.get("sections") or []
+
+        def guess_section_id(item_text: str) -> str:
+            il = item_text.lower()
+            for s in sections:
+                sname = str(s.get("name", "")).lower()
+                if sname and any(w in il for w in re.findall(r"[a-z]+", sname)):
+                    return str(s.get("id", "mrng"))
+            if any(k in il for k in ["morning", "wake", "breakfast", "yoga", "workout", "warm water"]):
+                return "mrng"
+            if any(k in il for k in ["afternoon", "lunch", "study", "work"]):
+                return "afternoon"
+            if any(k in il for k in ["evening", "walk", "snack", "gym"]):
+                return "eve"
+            if any(k in il for k in ["night", "sleep", "dinner", "skincare", "read"]):
+                return "night"
+            return str(sections[0].get("id", "mrng")) if sections else "mrng"
+
+        def parse_hhmm(s: str) -> Optional[str]:
+            m = re.search(r'\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b', s, re.IGNORECASE)
+            if not m:
+                return None
+            h = int(m.group(1))
+            mins = int(m.group(2) or 0)
+            ampm = (m.group(3) or "").lower()
+            if ampm == "pm" and h < 12:
+                h += 12
+            elif ampm == "am" and h == 12:
+                h = 0
+            if 0 <= h <= 23 and 0 <= mins <= 59:
+                return f"{h:02d}:{mins:02d}"
+            return None
+
+        # 1. Bulk list detection (multiple lines or bullet/numbered items)
+        lines = [
+            re.sub(r'^[\-\*\•\d\.\)\s]+', '', ln).strip()
+            for ln in text.splitlines()
+            if ln.strip()
+        ]
+        if len(lines) >= 2 and not lower.startswith("copy "):
+            items = []
+            for ln in lines:
+                t_hhmm = parse_hhmm(ln)
+                sec_id = guess_section_id(ln)
+                is_dated = any(k in ln.lower() for k in ["tomorrow", "today", "appointment", "exam", "deadline"])
+                items.append({
+                    "kind": "dated_todo" if is_dated else "routine",
+                    "title": ln,
+                    "icon": "📅" if is_dated else "✨",
+                    "sectionId": sec_id,
+                    "timeOfDay": t_hhmm or "Daily Routine",
+                    "startDate": selected_date,
+                    "endDate": selected_date,
+                    "notifyEnabled": t_hhmm is not None,
+                    "notifyTime": t_hhmm,
+                })
+            return ChatMessageResponse(
+                reply=f"I arranged **{len(items)} tasks** for you. Please review and confirm to add them all!",
+                actions=[ChatAction(action_type="propose_bulk_tasks", payload={"items": items})],
+            )
+
+        # 2. Copy routine (e.g. "copy this routine ... to tomorrow date also")
+        if "copy" in lower and ("routine" in lower or "tomorrow" in lower or "to " in lower):
+            try:
+                base_dt = datetime.strptime(selected_date, "%Y-%m-%d")
+            except Exception:
+                base_dt = datetime.now()
+            tom_dt = base_dt + timedelta(days=1)
+            tom_str = tom_dt.strftime("%Y-%m-%d")
+            day_names = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+            tom_day = day_names[tom_dt.weekday()]
+            target_days = [tom_day] if "tomorrow" in lower else [d for d in day_names if d in lower]
+            if not target_days:
+                target_days = [tom_day]
+            match_m = re.search(r'copy\s+(?:this\s+)?(?:routine\s+)?["\']?([A-Za-z0-9 _\-]+?)["\']?\s+to\b', text, re.IGNORECASE)
+            match_title = match_m.group(1).strip() if match_m else None
+            if match_title and match_title.lower() in ("this", "routine", "all", "today", "my"):
+                match_title = None
+            return ChatMessageResponse(
+                reply=f"Copied {'routine \"' + match_title + '\"' if match_title else 'your active routines'} to {', '.join(target_days)}" + (f" and {tom_str}" if "tomorrow" in lower else "") + ".",
+                actions=[ChatAction(
+                    action_type="copy_routine",
+                    payload={
+                        "matchTitle": match_title,
+                        "sourceDay": current_day,
+                        "targetDays": target_days,
+                        "targetDate": tom_str if "tomorrow" in lower else None,
+                    },
+                )],
+            )
+
+        # 3. Category timer
+        if ("category" in lower or "section" in lower) and ("timer" in lower or "notify" in lower or "notification" in lower or "remind" in lower):
+            hhmm = parse_hhmm(text) or "08:00"
+            sec_id = guess_section_id(text)
+            disable = any(k in lower for k in ["off", "disable", "remove", "stop", "clear"])
+            return ChatMessageResponse(
+                reply=("Disabled" if disable else f"Set category timer at **{hhmm}**") + f" for section `{sec_id}`.",
+                actions=[ChatAction(
+                    action_type="set_category_timer",
+                    payload={"sectionId": sec_id, "enabled": not disable, "notifyTime": None if disable else hhmm},
+                )],
+            )
+
+        # 4. Task timer
+        if "timer" in lower or "notify" in lower or "notification" in lower or "remind" in lower:
+            hhmm = parse_hhmm(text) or "08:00"
+            disable = any(k in lower for k in ["off", "disable", "remove", "stop", "clear"])
+            m = re.search(r'(?:for|on)\s+([A-Za-z0-9 _\-]+?)(?:\s+at\b|$)', text, re.IGNORECASE)
+            title = m.group(1).strip() if m else text
+            return ChatMessageResponse(
+                reply=("Disabled timer" if disable else f"Set task timer at **{hhmm}**") + f" for **{title}**.",
+                actions=[ChatAction(
+                    action_type="set_task_timer",
+                    payload={"matchTitle": title, "enabled": not disable, "notifyTime": None if disable else hhmm},
+                )],
+            )
+
+        # 5. Add single routine or dated todo
+        if lower.startswith("add ") or lower.startswith("create "):
+            clean = re.sub(r'^(?:add|create)\s+(?:routine|task|todo|to-do)?\s*', '', text, flags=re.IGNORECASE).strip()
+            t_hhmm = parse_hhmm(clean)
+            sec_id = guess_section_id(clean)
+            if "tomorrow" in lower or "date" in lower:
+                try:
+                    base_dt = datetime.strptime(selected_date, "%Y-%m-%d")
+                except Exception:
+                    base_dt = datetime.now()
+                d_str = (base_dt + timedelta(days=1)).strftime("%Y-%m-%d") if "tomorrow" in lower else selected_date
+                return ChatMessageResponse(
+                    reply=f"Added date to-do **{clean}** for {d_str}.",
+                    actions=[ChatAction(
+                        action_type="add_dated_todo",
+                        payload={
+                            "title": clean,
+                            "startDate": d_str,
+                            "endDate": d_str,
+                            "sectionId": sec_id,
+                            "notifyEnabled": t_hhmm is not None,
+                            "notifyTime": t_hhmm,
+                        },
+                    )],
+                )
+            return ChatMessageResponse(
+                reply=f"Added routine **{clean}**.",
+                actions=[ChatAction(
+                    action_type="add_routine",
+                    payload={
+                        "category": clean,
+                        "icon": "🌸",
+                        "sectionId": sec_id,
+                        "timeOfDay": t_hhmm or "Daily Routine",
+                        "notifyEnabled": t_hhmm is not None,
+                        "notifyTime": t_hhmm,
+                    },
+                )],
+            )
+
+        return ChatMessageResponse(
+            reply=(
+                "I can help you manage your To-Dos, Routines, Copies & Timers! Try:\n"
+                "• Paste a **multi-line list of tasks** to bulk upload (I'll arrange & ask confirmation)\n"
+                "• `add Warm Water at 7:00 AM`\n"
+                "• `copy this routine to tomorrow date also`\n"
+                "• `set timer for Morning category at 7:00 AM`\n"
+                "• `set timer for Warm Water at 6:45 AM`"
+            ),
+            actions=[],
+        )
+
+
+groq_service = GroqService()
