@@ -199,6 +199,35 @@ class GroqService:
             return {"valid": False, "message": "Failed to connect to Groq with provided key."}
 
     @classmethod
+    def _create_json_completion(
+        cls,
+        client: Groq,
+        model_name: str,
+        messages: List[Dict[str, Any]],
+        temperature: float = 0.1,
+        max_tokens: int = 2048,
+    ):
+        """Call Groq chat completions with JSON mode and fallback if json_validate_failed occurs."""
+        try:
+            return client.chat.completions.create(
+                model=model_name,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                response_format={"type": "json_object"},
+            )
+        except Exception as first_err:
+            if "json_validate_failed" in str(first_err) or "response_format" in str(first_err):
+                logger.warning("Retrying Groq completion without response_format: %s", str(first_err))
+                return client.chat.completions.create(
+                    model=model_name,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                )
+            raise
+
+    @classmethod
     def extract_transaction_with_trace(
         cls,
         text: str,
@@ -229,25 +258,13 @@ class GroqService:
                 {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT},
                 {"role": "user", "content": json.dumps(context_payload, ensure_ascii=False)},
             ]
-            try:
-                completion = client.chat.completions.create(
-                    model=model_name,
-                    messages=messages,
-                    temperature=0.1,
-                    max_tokens=2048,
-                    response_format={"type": "json_object"},
-                )
-            except Exception as first_err:
-                if "json_validate_failed" in str(first_err) or "response_format" in str(first_err):
-                    logger.warning("Retrying Groq extraction without response_format: %s", str(first_err))
-                    completion = client.chat.completions.create(
-                        model=model_name,
-                        messages=messages,
-                        temperature=0.1,
-                        max_tokens=2048,
-                    )
-                else:
-                    raise
+            completion = cls._create_json_completion(
+                client=client,
+                model_name=model_name,
+                messages=messages,
+                temperature=0.1,
+                max_tokens=2048,
+            )
             raw_response = completion.choices[0].message.content
             if not raw_response:
                 return None, context_payload, None
@@ -304,15 +321,15 @@ class GroqService:
         }
         try:
             client = Groq(api_key=api_key.strip())
-            completion = client.chat.completions.create(
-                model=model_name,
+            completion = cls._create_json_completion(
+                client=client,
+                model_name=model_name,
                 messages=[
                     {"role": "system", "content": RETURN_ANALYSIS_SYSTEM_PROMPT},
                     {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
                 ],
                 temperature=0.1,
-                max_tokens=500,
-                response_format={"type": "json_object"},
+                max_tokens=2048,
             )
             raw_response = completion.choices[0].message.content
             if not raw_response:
@@ -351,12 +368,12 @@ class GroqService:
                         msgs.append({"role": role, "content": h.get("content", "")})
                 msgs.append({"role": "user", "content": message})
 
-                completion = client.chat.completions.create(
-                    model=model_name,
+                completion = cls._create_json_completion(
+                    client=client,
+                    model_name=model_name,
                     messages=msgs,
                     temperature=0.15,
-                    max_tokens=900,
-                    response_format={"type": "json_object"},
+                    max_tokens=2048,
                 )
                 raw = completion.choices[0].message.content
                 if raw:
@@ -877,16 +894,16 @@ Supported action_types & payloads:
                         msgs.append({"role": role, "content": h.get("content", "")})
                 msgs.append({"role": "user", "content": message})
 
-                completion = client.chat.completions.create(
-                    model=model_name,
+                completion = cls._create_json_completion(
+                    client=client,
+                    model_name=model_name,
                     messages=msgs,
                     temperature=0.15,
-                    max_tokens=1200,
-                    response_format={"type": "json_object"},
+                    max_tokens=2048,
                 )
                 raw = completion.choices[0].message.content
                 if raw:
-                    parsed = json.loads(raw)
+                    parsed = json.loads(cls._clean_json(raw))
                     actions = [
                         ChatAction(
                             action_type=a.get("action_type", ""),
