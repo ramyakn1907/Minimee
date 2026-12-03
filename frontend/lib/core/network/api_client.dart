@@ -1,11 +1,73 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../config/api_config.dart';
 import '../security/secure_storage_service.dart';
 
 class ApiClient {
   static void Function()? onSessionInvalidated;
+  static final ValueNotifier<bool> isWakingServer = ValueNotifier<bool>(false);
+  static const Duration _coldStartTimeout = Duration(seconds: 65);
   final SecureStorageService _storage = SecureStorageService();
+
+  bool _isTransientWakeStatus(int statusCode) =>
+      statusCode == 502 || statusCode == 503 || statusCode == 504;
+
+  Future<void> _pingHealthBestEffort() async {
+    try {
+      await http.get(_buildUri('/health')).timeout(_coldStartTimeout);
+    } catch (_) {}
+  }
+
+  Future<http.Response> _sendWithWakeRetry(
+    Future<http.Response> Function() sendFn, {
+    Duration timeout = _coldStartTimeout,
+    int maxRetries = 2,
+  }) async {
+    int attempt = 0;
+    while (true) {
+      try {
+        final response = await sendFn().timeout(timeout);
+        if (_isTransientWakeStatus(response.statusCode) && attempt < maxRetries) {
+          attempt++;
+          isWakingServer.value = true;
+          await _pingHealthBestEffort();
+          await Future.delayed(const Duration(seconds: 2));
+          continue;
+        }
+        if (isWakingServer.value) isWakingServer.value = false;
+        return response;
+      } on TimeoutException {
+        if (attempt >= maxRetries) {
+          if (isWakingServer.value) isWakingServer.value = false;
+          rethrow;
+        }
+        attempt++;
+        isWakingServer.value = true;
+        await _pingHealthBestEffort();
+        await Future.delayed(const Duration(seconds: 2));
+      } on SocketException {
+        if (attempt >= maxRetries) {
+          if (isWakingServer.value) isWakingServer.value = false;
+          rethrow;
+        }
+        attempt++;
+        isWakingServer.value = true;
+        await Future.delayed(const Duration(seconds: 2));
+      } on http.ClientException {
+        if (attempt >= maxRetries) {
+          if (isWakingServer.value) isWakingServer.value = false;
+          rethrow;
+        }
+        attempt++;
+        isWakingServer.value = true;
+        await _pingHealthBestEffort();
+        await Future.delayed(const Duration(seconds: 2));
+      }
+    }
+  }
 
   bool _isSessionInvalidatedResponse(http.Response response) {
     if (response.statusCode != 401) return false;
@@ -102,13 +164,13 @@ class ApiClient {
   Future<dynamic> get(String path, [Map<String, dynamic>? queryParams, String? overrideToken]) async {
     final uri = _buildUri(path, queryParams);
     var headers = await _getHeaders(overrideToken: overrideToken);
-    var response = await http.get(uri, headers: headers);
+    var response = await _sendWithWakeRetry(() => http.get(uri, headers: headers));
     if (response.statusCode == 401 && overrideToken == null) {
       if (_isSessionInvalidatedResponse(response)) {
         await _handleUnauthorizedResponse(response);
       } else {
         headers = await _getHeaders(forceRefresh: true);
-        response = await http.get(uri, headers: headers);
+        response = await _sendWithWakeRetry(() => http.get(uri, headers: headers));
       }
     }
     return _handleResponse(response);
@@ -118,13 +180,13 @@ class ApiClient {
     final uri = _buildUri(path);
     final encodedBody = body is String ? body : jsonEncode(body);
     var headers = await _getHeaders(overrideToken: overrideToken);
-    var response = await http.post(uri, headers: headers, body: encodedBody);
+    var response = await _sendWithWakeRetry(() => http.post(uri, headers: headers, body: encodedBody));
     if (response.statusCode == 401 && overrideToken == null) {
       if (_isSessionInvalidatedResponse(response)) {
         await _handleUnauthorizedResponse(response);
       } else {
         headers = await _getHeaders(forceRefresh: true);
-        response = await http.post(uri, headers: headers, body: encodedBody);
+        response = await _sendWithWakeRetry(() => http.post(uri, headers: headers, body: encodedBody));
       }
     }
     return _handleResponse(response);
@@ -133,20 +195,21 @@ class ApiClient {
   Future<dynamic> postPublic(
     String path,
     dynamic body, {
-    Duration timeout = const Duration(seconds: 20),
+    Duration timeout = _coldStartTimeout,
   }) async {
     final uri = _buildUri(path);
     final encodedBody = body is String ? body : jsonEncode(body);
-    final response = await http
-        .post(
-          uri,
-          headers: const {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-          },
-          body: encodedBody,
-        )
-        .timeout(timeout);
+    final response = await _sendWithWakeRetry(
+      () => http.post(
+        uri,
+        headers: const {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+        },
+        body: encodedBody,
+      ),
+      timeout: timeout,
+    );
     return _handleResponse(response);
   }
 
@@ -154,13 +217,13 @@ class ApiClient {
     final uri = _buildUri(path);
     final encodedBody = body is String ? body : jsonEncode(body);
     var headers = await _getHeaders(overrideToken: overrideToken);
-    var response = await http.put(uri, headers: headers, body: encodedBody);
+    var response = await _sendWithWakeRetry(() => http.put(uri, headers: headers, body: encodedBody));
     if (response.statusCode == 401 && overrideToken == null) {
       if (_isSessionInvalidatedResponse(response)) {
         await _handleUnauthorizedResponse(response);
       } else {
         headers = await _getHeaders(forceRefresh: true);
-        response = await http.put(uri, headers: headers, body: encodedBody);
+        response = await _sendWithWakeRetry(() => http.put(uri, headers: headers, body: encodedBody));
       }
     }
     return _handleResponse(response);
@@ -170,13 +233,13 @@ class ApiClient {
     final uri = _buildUri(path);
     final encodedBody = body is String ? body : jsonEncode(body);
     var headers = await _getHeaders();
-    var response = await http.patch(uri, headers: headers, body: encodedBody);
+    var response = await _sendWithWakeRetry(() => http.patch(uri, headers: headers, body: encodedBody));
     if (response.statusCode == 401) {
       if (_isSessionInvalidatedResponse(response)) {
         await _handleUnauthorizedResponse(response);
       } else {
         headers = await _getHeaders(forceRefresh: true);
-        response = await http.patch(uri, headers: headers, body: encodedBody);
+        response = await _sendWithWakeRetry(() => http.patch(uri, headers: headers, body: encodedBody));
       }
     }
     return _handleResponse(response);
@@ -185,13 +248,13 @@ class ApiClient {
   Future<dynamic> delete(String path, {String? overrideToken}) async {
     final uri = _buildUri(path);
     var headers = await _getHeaders(overrideToken: overrideToken);
-    var response = await http.delete(uri, headers: headers);
+    var response = await _sendWithWakeRetry(() => http.delete(uri, headers: headers));
     if (response.statusCode == 401 && overrideToken == null) {
       if (_isSessionInvalidatedResponse(response)) {
         await _handleUnauthorizedResponse(response);
       } else {
         headers = await _getHeaders(forceRefresh: true);
-        response = await http.delete(uri, headers: headers);
+        response = await _sendWithWakeRetry(() => http.delete(uri, headers: headers));
       }
     }
     return _handleResponse(response);

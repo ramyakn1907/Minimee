@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../../../core/network/api_client.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/services/finance_api_service.dart';
@@ -91,6 +94,39 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
     }
   }
 
+  static const String _pendingSmsQueueKey = 'pending_sms_queue_v1';
+
+  Future<void> _queuePendingSms(Map<String, dynamic> smsEvent) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final rawList = prefs.getStringList(_pendingSmsQueueKey) ?? <String>[];
+      rawList.add(jsonEncode(smsEvent));
+      if (rawList.length > 50) {
+        rawList.removeRange(0, rawList.length - 50);
+      }
+      await prefs.setStringList(_pendingSmsQueueKey, rawList);
+    } catch (_) {}
+  }
+
+  Future<void> _flushPendingSmsQueue() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final rawList = prefs.getStringList(_pendingSmsQueueKey) ?? <String>[];
+      if (rawList.isEmpty) return;
+      final messages = rawList
+          .map((item) => Map<String, dynamic>.from(jsonDecode(item) as Map))
+          .toList();
+      final res = await ref.read(financeApiServiceProvider).ingestSmsMessages(
+            customMessages: messages,
+          );
+      await prefs.remove(_pendingSmsQueueKey);
+      if (!mounted) return;
+      await _handleSyncNotifications(res);
+    } catch (_) {
+      // Keep queued SMS intact if backend is still unreachable
+    }
+  }
+
   Future<void> _attachLiveSmsListener() async {
     final api = ref.read(financeApiServiceProvider);
     if (!api.isSmsSupportedDevice) return;
@@ -104,7 +140,9 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
         final res = await api.ingestSmsMessages(customMessages: [smsEvent]);
         if (!mounted) return;
         await _handleSyncNotifications(res);
-      } catch (_) {}
+      } catch (_) {
+        await _queuePendingSms(smsEvent);
+      }
     });
   }
 
@@ -118,6 +156,7 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
 
   Future<void> _runAutoSync() async {
     await NotificationService.instance.checkAndFirePlannerReminders();
+    await _flushPendingSmsQueue();
     final res = await ref.read(financeApiServiceProvider).runAutoSync();
     if (!mounted || res['skipped'] == true) return;
     await _handleSyncNotifications(res);
@@ -515,7 +554,42 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
           ),
         ),
       ),
-      body: body,
+      body: Column(
+        children: [
+          ValueListenableBuilder<bool>(
+            valueListenable: ApiClient.isWakingServer,
+            builder: (_, waking, __) {
+              if (!waking) return const SizedBox.shrink();
+              return Container(
+                width: double.infinity,
+                color: const Color(0xFFEDE9FE),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                child: const Row(
+                  children: [
+                    SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Waking up server, please wait a moment...',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF4C1D95),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+          Expanded(child: body),
+        ],
+      ),
       ),
     );
   }
