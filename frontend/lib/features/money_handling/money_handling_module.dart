@@ -10,22 +10,34 @@ import 'recurring_payments/screens/recurring_payments_screen.dart';
 import 'widgets/mail_sync_intro_screen.dart';
 
 class MoneyHandlingModule extends ConsumerStatefulWidget {
-  const MoneyHandlingModule({super.key});
+  final ValueNotifier<int>? tabNotifier;
+
+  const MoneyHandlingModule({super.key, this.tabNotifier});
 
   @override
-  ConsumerState<MoneyHandlingModule> createState() => MoneyHandlingModuleState();
+  ConsumerState<MoneyHandlingModule> createState() => _MoneyHandlingModuleState();
 }
 
-class MoneyHandlingModuleState extends ConsumerState<MoneyHandlingModule> {
+class _MoneyHandlingModuleState extends ConsumerState<MoneyHandlingModule> {
   int _currentIndex = 0;
   bool _checkingPrompt = true;
   bool _needsMailPrompt = false;
   int _pendingCount = 0;
   late final VoidCallback _syncListener;
+  VoidCallback? _tabNotifierListener;
 
   @override
   void initState() {
     super.initState();
+    _currentIndex = widget.tabNotifier?.value ?? 0;
+    if (widget.tabNotifier != null) {
+      _tabNotifierListener = () {
+        if (mounted && _currentIndex != widget.tabNotifier!.value) {
+          setState(() => _currentIndex = widget.tabNotifier!.value);
+        }
+      };
+      widget.tabNotifier!.addListener(_tabNotifierListener!);
+    }
     _syncListener = () {
       if (mounted) _loadPendingCount();
     };
@@ -36,6 +48,9 @@ class MoneyHandlingModuleState extends ConsumerState<MoneyHandlingModule> {
 
   @override
   void dispose() {
+    if (_tabNotifierListener != null) {
+      widget.tabNotifier?.removeListener(_tabNotifierListener!);
+    }
     ref.read(financeApiServiceProvider).syncTick.removeListener(_syncListener);
     super.dispose();
   }
@@ -57,16 +72,11 @@ class MoneyHandlingModuleState extends ConsumerState<MoneyHandlingModule> {
   }
 
   void _navigateToTab(int index) {
-    setState(() => _currentIndex = index.clamp(0, 4));
-  }
-
-  /// Returns true if an inner tab was popped back to Overview (index 0).
-  bool handleBackPress() {
-    if (_currentIndex != 0) {
-      setState(() => _currentIndex = 0);
-      return true;
+    final clamped = index.clamp(0, 4);
+    setState(() => _currentIndex = clamped);
+    if (widget.tabNotifier != null && widget.tabNotifier!.value != clamped) {
+      widget.tabNotifier!.value = clamped;
     }
-    return false;
   }
 
   @override
@@ -98,7 +108,7 @@ class MoneyHandlingModuleState extends ConsumerState<MoneyHandlingModule> {
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _currentIndex,
-        onDestinationSelected: (idx) => setState(() => _currentIndex = idx),
+        onDestinationSelected: _navigateToTab,
         backgroundColor: Colors.white,
         indicatorColor: const Color(0xFFECE8FF),
         surfaceTintColor: Colors.white,

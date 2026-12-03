@@ -33,7 +33,7 @@ class MinimeeShell extends ConsumerStatefulWidget {
 
 class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBindingObserver {
   late int _selectedIndex;
-  final GlobalKey<MoneyHandlingModuleState> _moneyModuleKey = GlobalKey<MoneyHandlingModuleState>();
+  final ValueNotifier<int> _moneyTabNotifier = ValueNotifier<int>(0);
   String _userName = 'Friend';
   StreamSubscription<Map<String, dynamic>>? _smsSub;
   Timer? _autoSyncTimer;
@@ -82,6 +82,7 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
     WidgetsBinding.instance.removeObserver(this);
     _smsSub?.cancel();
     _autoSyncTimer?.cancel();
+    _moneyTabNotifier.dispose();
     super.dispose();
   }
 
@@ -364,7 +365,7 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
     Widget body;
     switch (_selectedIndex) {
       case 1:
-        body = MoneyHandlingModule(key: _moneyModuleKey);
+        body = MoneyHandlingModule(tabNotifier: _moneyTabNotifier);
         break;
       case 2:
         body = const TodoScreen();
@@ -388,8 +389,8 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
       canPop: _selectedIndex == 0,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (_selectedIndex == 1 &&
-            (_moneyModuleKey.currentState?.handleBackPress() ?? false)) {
+        if (_selectedIndex == 1 && _moneyTabNotifier.value != 0) {
+          _moneyTabNotifier.value = 0;
           return;
         }
         if (_selectedIndex != 0) {
