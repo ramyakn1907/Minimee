@@ -1,20 +1,23 @@
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, kIsWeb;
+    show TargetPlatform, defaultTargetPlatform, kIsWeb, kReleaseMode;
 
 class ApiConfig {
   // Optional compile-time override, e.g.:
   // flutter run --dart-define=API_BASE_URL=http://localhost:8000
   static const String _envBaseUrl = String.fromEnvironment('API_BASE_URL');
 
-  // Use 10.0.2.2 for Android Emulator, or localhost for web and desktop
+  // Deployed production backend & local development defaults
+  static const String productionBaseUrl = 'https://minimee.onrender.com';
   static const String androidEmulatorBaseUrl = 'http://10.0.2.2:8000';
   static const String localBaseUrl = 'http://localhost:8000';
 
   static String baseUrl = _envBaseUrl.isNotEmpty
       ? _envBaseUrl
-      : (!kIsWeb && defaultTargetPlatform == TargetPlatform.android
-          ? androidEmulatorBaseUrl
-          : localBaseUrl);
+      : (kReleaseMode
+          ? productionBaseUrl
+          : (!kIsWeb && defaultTargetPlatform == TargetPlatform.android
+              ? androidEmulatorBaseUrl
+              : localBaseUrl));
 
   // Google OAuth Configuration
   static const String googleAndroidClientId = '1022407484002-s1ohd8uddo2t4gjbd9bfamgdle6hhhvp.apps.googleusercontent.com';
