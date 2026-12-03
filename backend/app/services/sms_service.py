@@ -324,11 +324,22 @@ class SmsService:
             pending_confirm_map=pending_confirm_map,
         )
 
+        # Detect missing transactions via reported bank balance gaps & reconcile late-arriving SMS
+        new_transactions, gap_replaced_ids, gap_notifications = self._reconcile_balance_gaps(
+            new_transactions=new_transactions,
+            existing_txns=existing_txns,
+            user_bank_accounts=user_bank_accounts,
+            already_replaced_ids=replaced_ids,
+        )
+        for rid in gap_replaced_ids:
+            if rid not in replaced_ids:
+                replaced_ids.append(rid)
+
         # Recompute summary counts, inter_bank_transfers, and notifications cleanly after pairing
         confirmed_count = 0
         pending_count = 0
         inter_bank_transfers = []
-        notifications = []
+        notifications = list(gap_notifications)
         for t in new_transactions:
             if t.get("is_inter_bank_transfer"):
                 confirmed_count += 1
@@ -532,6 +543,149 @@ class SmsService:
                 merged_results.append(t1)
 
         return merged_results, replaced_ids, reversed_prior_txns
+
+    @staticmethod
+    def _reconcile_balance_gaps(
+        new_transactions: List[Dict[str, Any]],
+        existing_txns: List[Dict[str, Any]],
+        user_bank_accounts: List[Dict[str, Any]],
+        already_replaced_ids: List[str],
+    ) -> tuple[List[Dict[str, Any]], List[str], List[str]]:
+        """
+        Detects missing (unnotified) transactions by comparing the bank's reported balance
+        against (saved_balance + pending_clarification_txns), and merges late-arriving SMS
+        into any matching balance-gap placeholder without double-counting.
+        """
+        if not new_transactions:
+            return new_transactions, [], []
+
+        import uuid
+
+        def _signed(t: Dict[str, Any]) -> float:
+            amt = round(float(t.get("amount", 0.0) or 0.0), 2)
+            tp = str(t.get("type") or "expense").lower()
+            if tp == "income":
+                return amt
+            if tp == "expense":
+                return -amt
+            return 0.0
+
+        projected_bal: Dict[str, float] = {}
+        for acc in user_bank_accounts:
+            name = str(acc.get("name") or "").strip().lower()
+            if name and acc.get("balance") is not None:
+                projected_bal[name] = round(float(acc.get("balance") or 0.0), 2)
+
+        new_ids = {t.get("id") for t in new_transactions}
+        replaced_set = set(already_replaced_ids)
+        gap_placeholders: Dict[str, List[Dict[str, Any]]] = {}
+
+        for old_t in existing_txns:
+            old_id = old_t.get("id")
+            if not old_id or old_id in new_ids or old_id in replaced_set:
+                continue
+            status = str(old_t.get("status") or "").lower()
+            if status == "rejected":
+                continue
+            bank_key = str(old_t.get("account_name") or "").strip().lower()
+            if not bank_key:
+                continue
+
+            if old_t.get("is_balance_gap_placeholder") is True:
+                gap_placeholders.setdefault(bank_key, []).append(old_t)
+
+            # Include unconfirmed pending_clarification transactions in expected balance
+            if status == "pending_clarification" and bank_key in projected_bal:
+                projected_bal[bank_key] = round(projected_bal[bank_key] + _signed(old_t), 2)
+
+        ordered_new = sorted(
+            new_transactions,
+            key=lambda x: f"{x.get('date') or ''} {x.get('time') or ''} {x.get('created_at') or ''}",
+        )
+
+        final_txns: List[Dict[str, Any]] = []
+        gap_replaced_ids: List[str] = []
+        gap_notifications: List[str] = []
+
+        for t in ordered_new:
+            bank_name = str(t.get("account_name") or "").strip()
+            bank_key = bank_name.lower()
+            t_amt = round(float(t.get("amount", 0.0) or 0.0), 2)
+            t_type = str(t.get("type") or "expense").lower()
+            signed = _signed(t)
+
+            # 1. Late-arrival reconciliation against an existing balance-gap placeholder
+            matched_gap = None
+            for idx, gp in enumerate(gap_placeholders.get(bank_key, [])):
+                gp_amt = round(float(gp.get("amount", 0.0) or 0.0), 2)
+                gp_type = str(gp.get("type") or "expense").lower()
+                if gp_type == t_type and gp_amt == t_amt:
+                    matched_gap = gap_placeholders[bank_key].pop(idx)
+                    break
+
+            if matched_gap is not None:
+                gap_replaced_ids.append(matched_gap["id"])
+                if str(matched_gap.get("status") or "").lower() == "confirmed":
+                    # Preserve user's confirmed category/reason while attaching real SMS metadata
+                    t["status"] = "confirmed"
+                    t["category"] = matched_gap.get("category") or t.get("category") or "Uncategorized"
+                    if matched_gap.get("reason"):
+                        t["reason"] = matched_gap.get("reason")
+                    t["needs_clarification"] = False
+                    t["clarification_question"] = None
+                final_txns.append(t)
+                continue
+
+            # 2. Check reported balance against projected balance before this SMS
+            reported_bal = t.get("account_balance_after")
+            if reported_bal is not None and bank_key in projected_bal:
+                reported_f = round(float(reported_bal), 2)
+                expected_before = projected_bal[bank_key]
+                implied_before = round(reported_f - signed, 2)
+                gap = round(implied_before - expected_before, 2)
+
+                if abs(gap) >= 0.01:
+                    gap_type = "income" if gap > 0 else "expense"
+                    gap_amt = round(abs(gap), 2)
+                    gap_id = f"gap_{uuid.uuid4().hex[:12]}"
+                    gap_txn = {
+                        "id": gap_id,
+                        "amount": gap_amt,
+                        "currency": t.get("currency", "INR"),
+                        "type": gap_type,
+                        "category": "Uncategorized",
+                        "categories": [],
+                        "merchant": "Missing Transaction (No SMS/Email)",
+                        "account_name": bank_name,
+                        "date": t.get("date"),
+                        "time": t.get("time"),
+                        "source": "balance_reconciliation",
+                        "status": "pending_clarification",
+                        "confidence_score": 0.5,
+                        "needs_clarification": True,
+                        "is_balance_gap_placeholder": True,
+                        "account_balance_after": implied_before,
+                        "clarification_question": (
+                            f"Balance mismatch on {bank_name}: expected ₹{expected_before:,.2f} before this SMS, "
+                            f"but bank reported ₹{implied_before:,.2f} (₹{gap_amt:,.2f} "
+                            f"{'received' if gap > 0 else 'spent'} with no SMS/email). What was this for?"
+                        ),
+                        "suggested_categories": ["Food", "Transport", "Shopping", "Transfer", "Other"],
+                    }
+                    final_txns.append(gap_txn)
+                    existing_txns.append(gap_txn)
+                    gap_placeholders.setdefault(bank_key, []).append(gap_txn)
+                    gap_notifications.append(
+                        f"Missing ₹{gap_amt:,.2f} {gap_type} detected on {bank_name}. Tap Clarify to label it."
+                    )
+
+                projected_bal[bank_key] = reported_f
+            elif bank_key in projected_bal:
+                projected_bal[bank_key] = round(projected_bal[bank_key] + signed, 2)
+
+            final_txns.append(t)
+
+        return final_txns, gap_replaced_ids, gap_notifications
 
 
 sms_service = SmsService()

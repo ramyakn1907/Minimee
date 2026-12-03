@@ -13,10 +13,10 @@ class MoneyHandlingModule extends ConsumerStatefulWidget {
   const MoneyHandlingModule({super.key});
 
   @override
-  ConsumerState<MoneyHandlingModule> createState() => _MoneyHandlingModuleState();
+  ConsumerState<MoneyHandlingModule> createState() => MoneyHandlingModuleState();
 }
 
-class _MoneyHandlingModuleState extends ConsumerState<MoneyHandlingModule> {
+class MoneyHandlingModuleState extends ConsumerState<MoneyHandlingModule> {
   int _currentIndex = 0;
   bool _checkingPrompt = true;
   bool _needsMailPrompt = false;
@@ -58,6 +58,15 @@ class _MoneyHandlingModuleState extends ConsumerState<MoneyHandlingModule> {
 
   void _navigateToTab(int index) {
     setState(() => _currentIndex = index.clamp(0, 4));
+  }
+
+  /// Returns true if an inner tab was popped back to Overview (index 0).
+  bool handleBackPress() {
+    if (_currentIndex != 0) {
+      setState(() => _currentIndex = 0);
+      return true;
+    }
+    return false;
   }
 
   @override

@@ -33,7 +33,7 @@ class MinimeeShell extends ConsumerStatefulWidget {
 
 class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBindingObserver {
   late int _selectedIndex;
-  final List<int> _tabHistory = [];
+  final GlobalKey<MoneyHandlingModuleState> _moneyModuleKey = GlobalKey<MoneyHandlingModuleState>();
   String _userName = 'Friend';
   StreamSubscription<Map<String, dynamic>>? _smsSub;
   Timer? _autoSyncTimer;
@@ -41,7 +41,6 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
   void _switchTab(int index) {
     if (index == _selectedIndex) return;
     setState(() {
-      _tabHistory.add(_selectedIndex);
       _selectedIndex = index;
     });
   }
@@ -365,7 +364,7 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
     Widget body;
     switch (_selectedIndex) {
       case 1:
-        body = const MoneyHandlingModule();
+        body = MoneyHandlingModule(key: _moneyModuleKey);
         break;
       case 2:
         body = const TodoScreen();
@@ -386,12 +385,14 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
     }
 
     return PopScope(
-      canPop: _selectedIndex == 0 && _tabHistory.isEmpty,
+      canPop: _selectedIndex == 0,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (_tabHistory.isNotEmpty) {
-          setState(() => _selectedIndex = _tabHistory.removeLast());
-        } else if (_selectedIndex != 0) {
+        if (_selectedIndex == 1 &&
+            (_moneyModuleKey.currentState?.handleBackPress() ?? false)) {
+          return;
+        }
+        if (_selectedIndex != 0) {
           setState(() => _selectedIndex = 0);
         }
       },

@@ -859,16 +859,22 @@ class FinanceApiService {
     double? balance,
     String? accountType,
     String? last4,
-  }) =>
-      _db.upsertBankAccount(
-        id: id,
-        name: name,
-        balance: balance,
-        accountType: accountType,
-        last4: last4,
-      );
+  }) async {
+    final res = await _db.upsertBankAccount(
+      id: id,
+      name: name,
+      balance: balance,
+      accountType: accountType,
+      last4: last4,
+    );
+    syncTick.value++;
+    return res;
+  }
 
-  Future<void> deleteBankAccount(String idOrName) => _db.deleteBankAccount(idOrName);
+  Future<void> deleteBankAccount(String idOrName) async {
+    await _db.deleteBankAccount(idOrName);
+    syncTick.value++;
+  }
 
   Future<Map<String, double?>> _applyBalanceEffect(Map<String, dynamic> txn) async {
     if ((txn['status'] ?? 'confirmed') != 'confirmed') {
@@ -1227,6 +1233,7 @@ class FinanceApiService {
       );
     }
 
+    syncTick.value++;
     return TransactionModel.fromJson(newItem);
   }
 
@@ -1263,6 +1270,7 @@ class FinanceApiService {
     }
 
     await _db.saveTransactionsRaw(raw);
+    syncTick.value++;
     return TransactionModel.fromJson(raw[idx]);
   }
 
@@ -1270,6 +1278,7 @@ class FinanceApiService {
     final raw = await _db.getTransactionsRaw();
     raw.removeWhere((t) => t['id'] == id);
     await _db.saveTransactionsRaw(raw);
+    syncTick.value++;
   }
 
   Future<TransactionModel> clarifyTransaction({
@@ -1356,6 +1365,7 @@ class FinanceApiService {
       );
     }
 
+    syncTick.value++;
     return TransactionModel.fromJson(item);
   }
 
@@ -2023,6 +2033,7 @@ class FinanceApiService {
         await _db.saveTransactionsRaw(raw);
       }
     }
+    syncTick.value++;
   }
 
   Future<void> deleteSmsSenderMapping(String coreCode) => _db.deleteSmsSenderMapping(coreCode);

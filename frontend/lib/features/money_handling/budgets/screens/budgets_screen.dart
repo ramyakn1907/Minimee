@@ -15,11 +15,22 @@ class BudgetsScreen extends ConsumerStatefulWidget {
 class _BudgetsScreenState extends ConsumerState<BudgetsScreen> {
   List<BudgetModel> _budgets = [];
   bool _isLoading = true;
+  late final VoidCallback _syncListener;
 
   @override
   void initState() {
     super.initState();
+    _syncListener = () {
+      if (mounted) _loadBudgets();
+    };
+    ref.read(financeApiServiceProvider).syncTick.addListener(_syncListener);
     _loadBudgets();
+  }
+
+  @override
+  void dispose() {
+    ref.read(financeApiServiceProvider).syncTick.removeListener(_syncListener);
+    super.dispose();
   }
 
   Future<void> _loadBudgets() async {
