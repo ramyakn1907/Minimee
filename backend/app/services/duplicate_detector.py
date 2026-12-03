@@ -30,8 +30,20 @@ class DuplicateDetector:
                 return True, f"Duplicate Gmail Message ID: {cand_msg_id}"
 
             exist_ref = exist_dict.get("transaction_ref_id")
-            if cand_ref and exist_ref and cand_ref.lower() == exist_ref.lower():
-                return True, f"Duplicate Bank Reference ID: {cand_ref}"
+            if cand_ref and exist_ref:
+                if cand_ref.lower() == exist_ref.lower():
+                    return True, f"Duplicate Bank Reference ID: {cand_ref}"
+                # Distinct bank reference IDs guarantee two separate transactions.
+                continue
+
+            # Two distinct SMS messages are separate bank alerts, not cross-channel duplicates.
+            if (
+                cand_msg_id
+                and exist_msg_id
+                and str(cand_msg_id).startswith("sms_")
+                and str(exist_msg_id).startswith("sms_")
+            ):
+                continue
 
             exist_amount = round(float(exist_dict.get("amount", 0.0)), 2)
             exist_date = str(exist_dict.get("date", "")).strip()

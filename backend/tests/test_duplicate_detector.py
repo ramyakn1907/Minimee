@@ -70,3 +70,60 @@ def test_not_duplicate():
     is_dup, reason = duplicate_detector.is_duplicate(candidate, existing)
     assert is_dup is False
     assert reason is None
+
+
+def test_two_same_amount_sms_same_day_are_not_duplicates():
+    existing = [
+        {
+            "id": "txn_1",
+            "source_message_id": "sms_101",
+            "transaction_ref_id": "UTR111",
+            "amount": 1.0,
+            "merchant": "UPI",
+            "date": "2026-12-03",
+            "type": "expense",
+        }
+    ]
+    # Different UTR
+    cand_diff_utr = {
+        "source_message_id": "sms_102",
+        "transaction_ref_id": "UTR222",
+        "amount": 1.0,
+        "merchant": "UPI",
+        "date": "2026-12-03",
+        "type": "expense",
+    }
+    assert duplicate_detector.is_duplicate(cand_diff_utr, existing) == (False, None)
+
+    # Even without UTR, two distinct SMS messages are separate transactions
+    cand_no_utr = {
+        "source_message_id": "sms_103",
+        "amount": 1.0,
+        "merchant": "UPI",
+        "date": "2026-12-03",
+        "type": "expense",
+    }
+    assert duplicate_detector.is_duplicate(cand_no_utr, existing) == (False, None)
+
+
+def test_cross_channel_email_and_sms_fuzzy_duplicate_still_detected():
+    existing = [
+        {
+            "id": "txn_1",
+            "source_message_id": "sms_101",
+            "amount": 250.0,
+            "merchant": "Swiggy",
+            "date": "2026-12-03",
+            "type": "expense",
+        }
+    ]
+    email_cand = {
+        "source_message_id": "gmail_msg_555",
+        "amount": 250.0,
+        "merchant": "Swiggy",
+        "date": "2026-12-03",
+        "type": "expense",
+    }
+    is_dup, reason = duplicate_detector.is_duplicate(email_cand, existing)
+    assert is_dup is True
+    assert "Fuzzy duplicate" in reason

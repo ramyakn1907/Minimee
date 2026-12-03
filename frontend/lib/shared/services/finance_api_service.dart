@@ -2085,6 +2085,7 @@ class FinanceApiService {
         .where((m) => !seenMsgIds.contains((m['id'] ?? '').toString()))
         .toList();
 
+    int? newMaxTs;
     if (customMessages == null && rawMessages.isNotEmpty) {
       int maxTs = lastSyncedMs;
       for (final m in rawMessages) {
@@ -2092,11 +2093,14 @@ class FinanceApiService {
         if (ts > maxTs) maxTs = ts;
       }
       if (maxTs > lastSyncedMs) {
-        await _db.updateSetting('last_sms_synced_ms', maxTs);
+        newMaxTs = maxTs;
       }
     }
 
     if (messages.isEmpty) {
+      if (newMaxTs != null) {
+        await _db.updateSetting('last_sms_synced_ms', newMaxTs);
+      }
       return {
         'messages_received': 0,
         'messages_matched_format': 0,
@@ -2126,6 +2130,10 @@ class FinanceApiService {
       'groq_api_key': groqKey.isEmpty ? null : groqKey,
       'existing_transactions': existingRaw,
     });
+
+    if (newMaxTs != null) {
+      await _db.updateSetting('last_sms_synced_ms', newMaxTs);
+    }
 
     final rawAuditLogs = (res['audit_logs'] as List<dynamic>? ?? [])
         .map((e) => Map<String, dynamic>.from(e))
