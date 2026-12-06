@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List
 from app.models.transaction import Transaction
-from app.services.transaction_parser import transaction_parser, contains_sensitive_auth_keywords
+from app.services.transaction_parser import transaction_parser, contains_sensitive_auth_keywords, is_transaction_message
 from app.services.groq_service import groq_service
 from app.services.return_service import return_service
 from app.schemas.ai_schema import AIExtractedTransaction
@@ -42,6 +42,13 @@ class TransactionClassifier:
         # Hard guard: never process or pass OTP / password emails to LLM
         if contains_sensitive_auth_keywords(text):
             logger.info("Skipping email containing OTP / password keywords.")
+            return None
+
+        # Hard guard: only real debit/credit messages are ever parsed or sent to the LLM.
+        if not is_transaction_message(text):
+            logger.info("Skipping message that is not a debit/credit transaction (not sent to LLM).")
+            if trace_out is not None:
+                trace_out["skipped_reason"] = "not_a_transaction"
             return None
 
         # Step 1: Deterministic Parsing

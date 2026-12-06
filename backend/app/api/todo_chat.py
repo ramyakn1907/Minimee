@@ -49,8 +49,8 @@ def handle_todo_chat_message(
         "today_date": payload.today_date,
         "current_day": payload.current_day,
         "sections": payload.sections,
-        "routines": payload.routines[:40],
-        "dated_todos": payload.dated_todos[:40],
+        "routines": payload.routines,
+        "dated_todos": payload.dated_todos,
     }
 
     return groq_service.todo_chat_with_assistant(

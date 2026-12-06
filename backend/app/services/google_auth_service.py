@@ -178,17 +178,33 @@ class GoogleAuthService:
         vault_file = os.path.join(VAULT_DIR, f"{user_email}.vault")
         with open(vault_file, "w", encoding="utf-8") as f:
             f.write(encrypted)
+        # Mirror the (still encrypted) vault to MongoDB so tokens survive host restarts.
+        from app.services.mongo_service import mongo_user_service
+        mongo_user_service.save_vault_blob_sync(user_email, encrypted)
         logger.info("Credentials securely stored for user: %s", user_email)
+
+    def _read_encrypted_vault(self, user_email: str) -> Optional[str]:
+        """Reads the encrypted vault from local disk, falling back to MongoDB (and re-hydrating disk)."""
+        vault_file = os.path.join(VAULT_DIR, f"{user_email}.vault")
+        if os.path.exists(vault_file):
+            with open(vault_file, "r", encoding="utf-8") as f:
+                return f.read().strip()
+        from app.services.mongo_service import mongo_user_service
+        blob = mongo_user_service.load_vault_blob_sync(user_email)
+        if blob:
+            try:
+                with open(vault_file, "w", encoding="utf-8") as f:
+                    f.write(blob)
+            except Exception:
+                pass
+        return blob
 
     def get_user_credentials(self, user_email: str) -> Optional[Credentials]:
         """Retrieves and decrypts user credentials, refreshing access token if expired."""
-        vault_file = os.path.join(VAULT_DIR, f"{user_email}.vault")
-        if not os.path.exists(vault_file):
-            return None
-
         try:
-            with open(vault_file, "r", encoding="utf-8") as f:
-                encrypted = f.read().strip()
+            encrypted = self._read_encrypted_vault(user_email)
+            if not encrypted:
+                return None
             decrypted = credential_cipher.decrypt(encrypted)
             token_data = json.loads(decrypted)
 
@@ -239,12 +255,10 @@ class GoogleAuthService:
         self.save_user_credentials(email, existing)
 
     def get_user_vault_data(self, user_email: str) -> Optional[Dict[str, Any]]:
-        vault_file = os.path.join(VAULT_DIR, f"{user_email}.vault")
-        if not os.path.exists(vault_file):
-            return None
         try:
-            with open(vault_file, "r", encoding="utf-8") as f:
-                encrypted = f.read().strip()
+            encrypted = self._read_encrypted_vault(user_email)
+            if not encrypted:
+                return None
             decrypted = credential_cipher.decrypt(encrypted)
             return json.loads(decrypted)
         except Exception:
@@ -304,6 +318,8 @@ class GoogleAuthService:
         if os.path.exists(vault_file):
             os.remove(vault_file)
             logger.info("Credentials removed for user: %s", user_email)
+        from app.services.mongo_service import mongo_user_service
+        mongo_user_service.delete_vault_blob_sync(user_email)
 
 
 google_auth_service = GoogleAuthService()

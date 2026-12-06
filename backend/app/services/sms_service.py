@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from app.schemas.sms_schema import SmsIngestRequest, SmsIngestResult, PendingSmsBankConfirmation
 from app.services.drive_storage_service import drive_storage_service
-from app.services.transaction_parser import contains_sensitive_auth_keywords
+from app.services.transaction_parser import contains_sensitive_auth_keywords, is_transaction_message
 from app.services.transaction_classifier import transaction_classifier
 from app.services.duplicate_detector import duplicate_detector
 from app.services.return_service import return_service
@@ -101,6 +101,35 @@ class SmsService:
         return suggested, matched_existing
 
     @staticmethod
+    def _fingerprint(text: str) -> str:
+        return re.sub(r"[^a-z0-9]", "", (text or "").lower())[:140]
+
+    @classmethod
+    def find_repeat(cls, txn: Any, body: str, existing_txns: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """
+        Finds an earlier transaction created from an IDENTICAL SMS text (same sender, same day).
+        Returns {"existing": txn_dict, "certain": bool}. `certain` is True when the text carries a
+        balance or reference number, which makes a true resend (not a second payment) near-certain.
+        """
+        fp = cls._fingerprint(body)
+        if not fp:
+            return None
+        sender = (getattr(txn, "email_sender", None) or "").upper()
+        for old in existing_txns:
+            if old.get("status") == "rejected" or old.get("id") == getattr(txn, "id", None):
+                continue
+            if (old.get("email_sender") or "").upper() != sender or old.get("date") != getattr(txn, "date", None):
+                continue
+            if cls._fingerprint(old.get("description") or "") != fp:
+                continue
+            certain = bool(
+                getattr(txn, "account_balance_after", None) is not None
+                or getattr(txn, "transaction_ref_id", None)
+            )
+            return {"existing": old, "certain": certain}
+        return None
+
+    @staticmethod
     def build_audit_log(
         source: str,
         sender: str,
@@ -174,6 +203,7 @@ class SmsService:
         matched_format = 0
         skipped_format = 0
         blocked_sensitive = 0
+        skipped_non_txn = 0
         extracted_count = 0
         confirmed_count = 0
         pending_count = 0
@@ -204,6 +234,12 @@ class SmsService:
             # 2. Strict OTP / Password guard (never store, log, or pass to LLM)
             if contains_sensitive_auth_keywords(f"{raw_sender}\n{body}"):
                 blocked_sensitive += 1
+                continue
+
+            # 2b. Only real debit/credit messages continue (no promos, reminders, balance
+            #     alerts). These are dropped silently and NEVER reach the LLM.
+            if not is_transaction_message(body):
+                skipped_non_txn += 1
                 continue
 
             # 3. Skip already-processed message IDs BEFORE calling LLM
@@ -256,6 +292,17 @@ class SmsService:
 
             extracted_count += 1
             is_dup, _ = duplicate_detector.is_duplicate(txn, existing_txns)
+            repeat = None if is_dup else self.find_repeat(txn, body, existing_txns)
+            if repeat and repeat["certain"]:
+                is_dup = True  # identical SMS incl. balance/ref => carrier/bank resend
+            elif repeat:
+                # Identical text but nothing proves it is a resend (e.g. two Rs 20 chai payments).
+                prev = repeat["existing"]
+                note = (
+                    f"\n\n⚠️ This SMS is identical to an earlier one today (₹{float(prev.get('amount') or 0):,.2f}). "
+                    "Was this a SEPARATE payment, or a repeated message? Reply 'ignore' if it's a repeat."
+                )
+                txn.clarification_question = (txn.clarification_question or "") + note
             if is_dup:
                 duplicates_count += 1
                 audit_logs.append(self.build_audit_log(
@@ -374,6 +421,7 @@ class SmsService:
             messages_matched_format=matched_format,
             messages_skipped_format=skipped_format,
             messages_blocked_sensitive=blocked_sensitive,
+            messages_skipped_non_transaction=skipped_non_txn,
             transactions_extracted=len(new_transactions),
             transactions_confirmed=confirmed_count,
             transactions_pending_clarification=pending_count,

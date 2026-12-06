@@ -226,6 +226,31 @@ class FinanceApiService {
     return false;
   }
 
+  /// Polls the backend for a finished browser OAuth (mobile/desktop have no redirect back
+  /// into the app), then saves the connected Gmail account locally. Returns the email or null.
+  Future<String?> pollAndSaveGmailAuth(String sessionId) async {
+    if (sessionId.isEmpty) return null;
+    try {
+      final res = await _client.get(ApiConfig.authGooglePoll, {'session_id': sessionId});
+      if (res['status'] == 'completed') {
+        final token = (res['token'] ?? '').toString();
+        final email = (res['email'] ?? '').toString();
+        final name = (res['name'] ?? '').toString();
+        if (token.isNotEmpty && email.isNotEmpty) {
+          await upsertMailAccount(
+            email: email,
+            displayName: name.isEmpty ? null : name,
+            oauthToken: token,
+            isOAuthConnected: true,
+          );
+          await markMoneySyncPrompted(value: true);
+          return email;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   Future<void> exchangeGoogleCallback(String code) async {
     final res = await _client.post(ApiConfig.authGoogleCallback, {'code': code});
     final token = res['access_token'];

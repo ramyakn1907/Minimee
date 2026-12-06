@@ -36,18 +36,11 @@ class MainActivity : FlutterActivity() {
     private val smsPermissionRequestCode = 4421
     private val notificationPermissionRequestCode = 4422
     private var pendingNotifPermissionResult: MethodChannel.Result? = null
-    private val transactionalSenderRegex = Regex("^[A-Za-z0-9]{2,3}-[A-Za-z0-9]{2,16}-S$", RegexOption.IGNORE_CASE)
-    private val sensitiveAuthRegex = Regex("\\b(?:otp|one[\\s\\-]*time[\\s\\-]*password|password)\\b", RegexOption.IGNORE_CASE)
-
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var incomingReceiver: BroadcastReceiver? = null
 
-    private fun isAllowedTransactionalSms(sender: String, body: String): Boolean {
-        val cleanSender = sender.trim()
-        if (!transactionalSenderRegex.matches(cleanSender)) return false
-        if (sensitiveAuthRegex.containsMatchIn("$cleanSender\n$body")) return false
-        return true
-    }
+    private fun isAllowedTransactionalSms(sender: String, body: String): Boolean =
+        SmsFilter.isAllowed(sender, body)
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)

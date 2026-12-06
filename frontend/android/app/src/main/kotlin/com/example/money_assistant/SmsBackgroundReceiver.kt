@@ -14,9 +14,6 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 
 class SmsBackgroundReceiver : BroadcastReceiver() {
-    private val transactionalSenderRegex = Regex("^[A-Za-z0-9]{2,3}-[A-Za-z0-9]{2,16}-S$", RegexOption.IGNORE_CASE)
-    private val sensitiveAuthRegex = Regex("\\b(?:otp|one[\\s\\-]*time[\\s\\-]*password|password)\\b", RegexOption.IGNORE_CASE)
-
     override fun onReceive(context: Context?, intent: Intent?) {
         if (context == null || intent?.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
         // If Flutter's live listener in MainActivity is already active, let it handle and notify once.
@@ -51,8 +48,8 @@ class SmsBackgroundReceiver : BroadcastReceiver() {
         for ((rawSender, bodyBuilder) in grouped) {
             val sender = rawSender.trim()
             val body = bodyBuilder.toString().trim()
-            if (!transactionalSenderRegex.matches(sender)) continue
-            if (sensitiveAuthRegex.containsMatchIn("$sender\n$body")) continue
+            // Only completed debit/credit bank SMS may notify; OTPs/promos/reminders are ignored.
+            if (!SmsFilter.isAllowed(sender, body)) continue
 
             val launchIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -57,13 +58,42 @@ class _GmailAllowlistScreenState extends ConsumerState<GmailAllowlistScreen> {
 
   Future<void> _connectGoogleOAuth({String? loginHint}) async {
     try {
-      final url = await ref.read(financeApiServiceProvider).getGoogleAuthUrl(
-            purpose: 'gmail_sync',
-            loginHint: loginHint,
+      final api = ref.read(financeApiServiceProvider);
+      final session = await api.getGoogleAuthSession(
+        purpose: 'gmail_sync',
+        loginHint: loginHint,
+      );
+      final uri = Uri.parse(session['auth_url'] ?? '');
+      final sessionId = session['session_id'] ?? '';
+      if (!await launchUrl(uri, mode: LaunchMode.externalApplication, webOnlyWindowName: '_self')) {
+        throw Exception('Could not open the browser for Google sign-in.');
+      }
+
+      // Mobile/desktop never get redirected back into the app, so poll the backend until the
+      // browser sign-in finishes and then save the connected account.
+      if (!kIsWeb && sessionId.isNotEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Finish Google sign-in in the browser, then come back here...')),
           );
-      final uri = Uri.parse(url);
-      if (await canLaunchUrl(uri)) {
-        await launchUrl(uri, mode: LaunchMode.externalApplication, webOnlyWindowName: '_self');
+        }
+        for (var i = 0; i < 90; i++) {
+          await Future.delayed(const Duration(seconds: 2));
+          if (!mounted) return;
+          final email = await api.pollAndSaveGmailAuth(sessionId);
+          if (email != null) {
+            await _loadAccounts();
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Connected Gmail account $email ✨')),
+            );
+            return;
+          }
+        }
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Google sign-in was not completed. Please try again.')),
+        );
       }
     } catch (e) {
       if (!mounted) return;

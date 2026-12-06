@@ -6,7 +6,7 @@ from googleapiclient.discovery import build
 from app.services.google_auth_service import google_auth_service
 from app.services.drive_storage_service import drive_storage_service
 from app.services.transaction_classifier import transaction_classifier
-from app.services.transaction_parser import contains_sensitive_auth_keywords
+from app.services.transaction_parser import contains_sensitive_auth_keywords, is_transaction_message
 from app.services.duplicate_detector import duplicate_detector
 from app.services.return_service import return_service
 from app.services.sms_service import sms_service
@@ -224,6 +224,10 @@ class GmailService:
 
                 if contains_sensitive_auth_keywords(full_text):
                     logger.info("Skipping email %s because it contains OTP/password keywords.", msg_id)
+                    continue
+
+                if not is_transaction_message(full_text):
+                    logger.info("Skipping email %s: not a debit/credit transaction (not sent to LLM).", msg_id)
                     continue
 
                 seen_msg_ids.add(msg_id)

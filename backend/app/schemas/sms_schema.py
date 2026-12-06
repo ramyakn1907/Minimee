@@ -33,6 +33,7 @@ class SmsIngestResult(BaseModel):
     messages_matched_format: int
     messages_skipped_format: int
     messages_blocked_sensitive: int
+    messages_skipped_non_transaction: int = 0
     transactions_extracted: int
     transactions_confirmed: int
     transactions_pending_clarification: int

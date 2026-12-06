@@ -1,5 +1,5 @@
 from typing import Optional, List, Literal, Dict, Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class GroqConfigureRequest(BaseModel):
@@ -43,7 +43,7 @@ class AIExtractedTransaction(BaseModel):
         default="",
         description="Category chosen from user's category list, or empty string if user has none or needs to choose/add"
     )
-    payment_method: str = Field(
+    payment_method: Optional[str] = Field(
         default="UPI", description="UPI, Credit Card, Debit Card, Net Banking, Wallet, Cash, etc."
     )
     account_name: Optional[str] = Field(
@@ -78,6 +78,48 @@ class AIExtractedTransaction(BaseModel):
     missing_fields: List[str] = Field(
         default_factory=list, description="Fields still needed from the user, e.g. counterparty, category, reason, account_balance_after"
     )
+
+    # LLMs (esp. free-tier models) frequently emit explicit nulls for fields that
+    # have non-Optional defaults. Coerce them to defaults instead of failing.
+    @field_validator("payment_method", mode="after")
+    @classmethod
+    def _default_payment_method(cls, v):
+        return v if v else "UPI"
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def _null_category(cls, v):
+        return "" if v is None else v
+
+    @field_validator("currency", mode="before")
+    @classmethod
+    def _null_currency(cls, v):
+        return v or "INR"
+
+    @field_validator("type", mode="before")
+    @classmethod
+    def _norm_type(cls, v):
+        v = (v or "expense")
+        v = str(v).strip().lower()
+        return v if v in ("income", "expense", "transfer", "unknown") else "unknown"
+
+    @field_validator("confidence_score", mode="before")
+    @classmethod
+    def _norm_conf(cls, v):
+        try:
+            return min(1.0, max(0.0, float(v)))
+        except (TypeError, ValueError):
+            return 0.7
+
+    @field_validator("is_ambiguous", "is_inter_bank_transfer", mode="before")
+    @classmethod
+    def _null_bool(cls, v):
+        return bool(v) if v is not None else False
+
+    @field_validator("suggested_categories", "missing_fields", mode="before")
+    @classmethod
+    def _null_list(cls, v):
+        return [] if v is None else v
 
 
 class AIReturnMatchResult(BaseModel):

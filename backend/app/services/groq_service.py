@@ -10,6 +10,7 @@ from app.schemas.ai_schema import (
     ChatMessageResponse,
 )
 from app.utils.logging import logger
+from app.services import agent_tools
 
 EXTRACTION_SYSTEM_PROMPT = """You are a privacy-preserving personal finance assistant extracting structured transaction details from a bank/payment email.
 Respond with ONLY valid JSON matching the schema below.
@@ -112,7 +113,8 @@ Rules:
 - If only partial details are provided, emit `update_transaction` with the new fields (keeping `status: "pending_clarification"`) and ask only the next missing question.
 - Once counterparty, category, reason, and the return question are answered (or user explicitly says save/confirm/normal), emit `clarify_transaction` with `"action": "confirm"` and summarize what was saved.
 - If user asks to add a category (or uses a new category when clarifying/adding a transaction), emit `add_category` before/alongside the transaction action, and immediately ask the next missing question.
-- If user just asks a question (e.g. "what is my balance", "list categories", "show pending returns"), answer accurately from the provided context with actions=[].
+- If user just asks a question (e.g. "what is my balance", "how much did I spend on food last month", "show pending returns"), answer accurately from the provided context and `retrieved_data` (results of read-only lookups already run for you; totals there are exact — never recompute from partial rows) with actions=[]. If retrieved_data lacks what is needed, say so plainly instead of guessing.
+- To edit/delete/mark a transaction the user describes in words, use the `id` from `retrieved_data` rows. You may emit several actions in one reply (e.g. bulk categorise, delete several, create then settle).
 
 JSON Response Schema:
 {
@@ -341,6 +343,64 @@ class GroqService:
             return None
 
     @classmethod
+    def _route_and_retrieve(
+        cls,
+        client: Groq,
+        model_name: str,
+        specs: str,
+        tools: Dict[str, Any],
+        catalog: Dict[str, Any],
+        data: Dict[str, Any],
+        message: str,
+        history: List[Dict[str, str]],
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Step 1 of the agent loop. A small router call sees ONLY a catalogue + the tool specs and
+        decides which read-only tools (and arguments) are needed. We execute them over the full
+        dataset. Returns {tool#n: result} or None if routing failed (caller falls back).
+        """
+        from datetime import date as _date
+        router_msgs: List[Dict[str, str]] = [
+            {
+                "role": "system",
+                "content": (
+                    "You are a data-retrieval planner. Decide which tools are needed to answer or perform the "
+                    f"user's request. Today is {_date.today().isoformat()}.\n{specs}\n"
+                    "Rules: pick the MINIMUM tools; put concrete filters in args; resolve relative dates "
+                    "(today, last month, this week) to YYYY-MM-DD; if the user wants to change/delete something, "
+                    "first retrieve the matching rows so ids are known. Respond with ONLY JSON."
+                ),
+            },
+            {"role": "system", "content": f"Data catalogue: {json.dumps(catalog, ensure_ascii=False)[:2500]}"},
+        ]
+        for h in history[-4:]:
+            if h.get("role") in ("user", "assistant"):
+                router_msgs.append({"role": h["role"], "content": str(h.get("content", ""))[:400]})
+        router_msgs.append({"role": "user", "content": message})
+        try:
+            completion = cls._create_json_completion(
+                client=client, model_name=model_name, messages=router_msgs, temperature=0.0, max_tokens=500
+            )
+            raw = completion.choices[0].message.content
+            if not raw:
+                return None
+            plan = json.loads(cls._clean_json(raw))
+            calls = plan.get("tool_calls") if isinstance(plan, dict) else None
+            if calls is None:
+                return None
+            return agent_tools.run_tool_calls(tools, calls, data)
+        except Exception as exc:
+            logger.warning("Agent router failed, using full-context fallback: %s", exc)
+            return None
+
+    @staticmethod
+    def _split_private(context: Dict[str, Any]) -> tuple[Dict[str, Any], Dict[str, Any]]:
+        """Separates the full private dataset (keys starting with '_data') from the LLM-visible context."""
+        data = context.get("_data") or {}
+        visible = {k: v for k, v in context.items() if k != "_data"}
+        return visible, data
+
+    @classmethod
     def chat_with_assistant(
         cls,
         message: str,
@@ -355,11 +415,38 @@ class GroqService:
             model_name = model or settings.DEFAULT_GROQ_MODEL
             try:
                 client = Groq(api_key=api_key.strip())
+                visible_ctx, full_data = cls._split_private(context)
+                last_assistant = next(
+                    (str(h.get("content") or "") for h in reversed(history) if h.get("role") == "assistant"), ""
+                )
+                mid_clarification = bool(visible_ctx.get("active_transaction")) and last_assistant.strip().endswith("?")
+                retrieved = None
+                if full_data and not mid_clarification:
+                    retrieved = cls._route_and_retrieve(
+                        client, model_name, agent_tools.MONEY_TOOL_SPECS, agent_tools.MONEY_TOOLS,
+                        agent_tools.money_catalog(full_data), full_data, message, history,
+                    )
+                if retrieved is not None or mid_clarification:
+                    prompt_ctx: Dict[str, Any] = {
+                        "active_transaction": visible_ctx.get("active_transaction"),
+                        "categories": visible_ctx.get("categories"),
+                        "bank_accounts": [
+                            {"name": a.get("name"), "balance": a.get("balance")}
+                            for a in (visible_ctx.get("bank_accounts") or [])
+                        ],
+                    }
+                    if visible_ctx.get("active_transaction"):
+                        pr = visible_ctx.get("pending_returns") or {}
+                        prompt_ctx["pending_returns"] = {k: (v or [])[:10] for k, v in pr.items()}
+                    if retrieved:
+                        prompt_ctx["retrieved_data"] = retrieved
+                else:
+                    prompt_ctx = visible_ctx  # router unavailable -> trimmed full context
                 msgs: List[Dict[str, str]] = [
                     {"role": "system", "content": CHAT_SYSTEM_PROMPT},
                     {
                         "role": "system",
-                        "content": f"Current user financial context:\n{json.dumps(context, ensure_ascii=False)[:6000]}",
+                        "content": f"Current user financial context:\n{json.dumps(prompt_ctx, ensure_ascii=False, default=str)[:7000]}",
                     },
                 ]
                 for h in history[-20:]:
@@ -392,7 +479,7 @@ class GroqService:
                 groq_error = str(e)
                 logger.warning("Groq chat failed, using deterministic chat parser: %s", groq_error)
 
-        fallback = cls._deterministic_chat(message, context, history=history)
+        fallback = cls._deterministic_chat(message, cls._split_private(context)[0], history=history)
         if has_real_key and groq_error:
             short_err = groq_error[:160] + ("..." if len(groq_error) > 160 else "")
             fallback.reply = (
@@ -881,11 +968,23 @@ Supported action_types & payloads:
             model_name = model or settings.DEFAULT_GROQ_MODEL
             try:
                 client = Groq(api_key=api_key.strip())
+                retrieved = cls._route_and_retrieve(
+                    client, model_name, agent_tools.TODO_TOOL_SPECS, agent_tools.TODO_TOOLS,
+                    agent_tools.todo_catalog(context), context, message, history,
+                )
+                if retrieved is not None:
+                    prompt_ctx = {
+                        **agent_tools.todo_catalog(context),
+                        "retrieved_data": retrieved,
+                        "note": "retrieved_data holds the exact rows the user's request needs; ids there are valid for actions.",
+                    }
+                else:
+                    prompt_ctx = context  # router unavailable -> trimmed full context
                 msgs: List[Dict[str, str]] = [
                     {"role": "system", "content": cls.TODO_CHAT_SYSTEM_PROMPT},
                     {
                         "role": "system",
-                        "content": f"Current planner context:\n{json.dumps(context, ensure_ascii=False)[:7000]}",
+                        "content": f"Current planner context:\n{json.dumps(prompt_ctx, ensure_ascii=False, default=str)[:7000]}",
                     },
                 ]
                 for h in history[-15:]:

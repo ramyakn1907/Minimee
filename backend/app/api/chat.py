@@ -64,6 +64,14 @@ def handle_chat_message(
         "recent_transactions": [t for t in txns if t.get("status") != "rejected"][:15],
         "mail_accounts": payload.mail_accounts if payload.mail_accounts is not None else settings_data.get("gmail_allowed_senders", []),
     }
+    # Full dataset for the agent's read-only retrieval tools (never sent to the LLM wholesale).
+    context["_data"] = {
+        "transactions": txns,
+        "bank_accounts": accounts,
+        "categories": categories,
+        "pending_returns": pending_returns,
+        "mail_accounts": context["mail_accounts"],
+    }
 
     response = groq_service.chat_with_assistant(
         message=payload.message,

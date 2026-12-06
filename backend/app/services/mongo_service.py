@@ -34,6 +34,8 @@ class MongoUserService:
         self._indexes_created: bool = False
         self._account_indexes_created: bool = False
         self._diary_share_indexes_created: bool = False
+        self._vault_down_until: float = 0.0
+        self._vault_miss_cache: Dict[str, float] = {}
 
     @property
     def is_configured(self) -> bool:
@@ -154,6 +156,58 @@ class MongoUserService:
         except Exception as exc:
             logger.warning("Failed to record user login in MongoDB for %s: %s", filter_doc["email"], str(exc))
             return False
+
+    # ---- Encrypted Google token vault persistence (survives ephemeral hosts like Render) ----
+    def save_vault_blob_sync(self, user_email: str, encrypted_blob: str) -> bool:
+        """Persist the already Fernet-encrypted token vault for a user."""
+        import time
+        if time.time() < self._vault_down_until:
+            return False
+        try:
+            client = self._get_sync_client()
+            if client is None:
+                return False
+            db = client[settings.MONGODB_DB_NAME]
+            self._vault_miss_cache.pop(user_email, None)
+            db["google_vaults"].update_one(
+                {"email": user_email},
+                {"$set": {"email": user_email, "blob": encrypted_blob}},
+                upsert=True,
+            )
+            return True
+        except Exception as exc:
+            self._vault_down_until = time.time() + 60.0
+            logger.warning("Failed to persist token vault for %s: %s", user_email, str(exc))
+            return False
+
+    def load_vault_blob_sync(self, user_email: str) -> Optional[str]:
+        import time
+        now = time.time()
+        # Avoid hammering/blocking on Mongo: honour a cooldown after failures and cache misses.
+        if now < self._vault_down_until or self._vault_miss_cache.get(user_email, 0.0) > now:
+            return None
+        try:
+            client = self._get_sync_client()
+            if client is None:
+                return None
+            db = client[settings.MONGODB_DB_NAME]
+            doc = db["google_vaults"].find_one({"email": user_email})
+            if not doc:
+                self._vault_miss_cache[user_email] = now + 60.0
+                return None
+            return doc.get("blob")
+        except Exception as exc:
+            self._vault_down_until = now + 60.0
+            logger.warning("Failed to load token vault for %s: %s", user_email, str(exc))
+            return None
+
+    def delete_vault_blob_sync(self, user_email: str) -> None:
+        try:
+            client = self._get_sync_client()
+            if client is not None:
+                client[settings.MONGODB_DB_NAME]["google_vaults"].delete_one({"email": user_email})
+        except Exception:
+            pass
 
     async def ping(self) -> bool:
         """Check whether MongoDB is configured and reachable."""

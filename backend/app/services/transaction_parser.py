@@ -48,6 +48,53 @@ def contains_sensitive_auth_keywords(text: str) -> bool:
         return False
     return bool(SENSITIVE_AUTH_PATTERN.search(text))
 
+# --- Transaction-content gate -------------------------------------------------
+# Only messages that actually report money moving (debit / credit) may be
+# notified about, stored, or sent to the LLM. Promotions, bill reminders,
+# balance-only alerts, requests, etc. are dropped before any LLM call.
+_MONEY_PATTERN = re.compile(
+    r'(?:INR|Rs\.?|₹)\s*[\d,]+(?:\.\d{1,2})?|[\d,]+(?:\.\d{1,2})?\s*(?:INR|Rs\.?|₹)',
+    re.IGNORECASE,
+)
+_MONEY_MOVED_PATTERN = re.compile(
+    r'\b(?:debited|credited|spent|paid|received|withdrawn|withdrawal|deducted|transferred|'
+    r'sent|purchased?|refund(?:ed)?|deposited|reversed|reversal|payment of|txn of|'
+    r'transaction of)\b',
+    re.IGNORECASE,
+)
+_FUTURE_OR_REQUEST_PATTERN = re.compile(
+    r'(?:will be|to be|shall be|may be|would be|scheduled to be)\s+(?:auto[\s\-]*)?(?:debited|credited|deducted|charged)'
+    r'|requested\s+(?:you\s+)?(?:money|rs|inr|₹|payment)|collect\s+request'
+    r'|pay\s+(?:now|before|by)|bill\s+(?:is\s+)?due|due\s+(?:on|by|date)'
+    r'|pre[\s\-]*approved|apply\s+now|click\s+(?:here|on|the)|limited\s+(?:time|period)'
+    r'|avail\s+(?:now|offer)|upto\s+(?:rs|inr|₹)|earn\s+(?:rs|inr|₹)|win\s+(?:rs|inr|₹)|reminder',
+    re.IGNORECASE,
+)
+# A completed debit/credit still present after removing future/request phrases.
+_STRONG_DONE_PATTERN = re.compile(
+    r'\b(?:debited|credited)\b|\b(?:spent|paid|received|withdrawn|sent)\b',
+    re.IGNORECASE,
+)
+
+
+def is_transaction_message(text: str) -> bool:
+    """
+    True only if `text` reports a completed money movement (credit or debit):
+    contains a currency amount + a completed-transaction verb, is not an OTP /
+    password message, and is not a reminder, request, or promotion.
+    """
+    if not text or contains_sensitive_auth_keywords(text):
+        return False
+    if not _MONEY_PATTERN.search(text):
+        return False
+    if not _MONEY_MOVED_PATTERN.search(text):
+        return False
+    if _FUTURE_OR_REQUEST_PATTERN.search(text):
+        remaining = _FUTURE_OR_REQUEST_PATTERN.sub(" ", text)
+        if not _STRONG_DONE_PATTERN.search(remaining):
+            return False
+    return True
+
 # Payment method keywords
 PAYMENT_METHODS = {
     "UPI": [r'upi', r'vpa', r'gpay', r'phonepe', r'paytm', r'@okhdfcbank', r'@okaxis', r'@icici'],
