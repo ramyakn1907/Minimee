@@ -129,14 +129,14 @@ class _MinimeeSettingsScreenState extends ConsumerState<MinimeeSettingsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF4EEFF),
+      backgroundColor: const Color(0xFFFAF7F2),
       body: Container(
         decoration: const BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
             colors: [
-              Color(0xFFF4EEFF),
+              Color(0xFFFAF7F2),
               Color(0xFFFAF8FF),
               Color(0xFFFFFFFF),
             ],
@@ -158,7 +158,7 @@ class _MinimeeSettingsScreenState extends ConsumerState<MinimeeSettingsScreen> {
                 border: Border.all(color: const Color(0xFFE9D5FF)),
                 boxShadow: [
                   BoxShadow(
-                    color: const Color(0xFF7C3AED).withOpacity(0.07),
+                    color: const Color(0xFFBA8F92).withOpacity(0.07),
                     blurRadius: 16,
                     offset: const Offset(0, 6),
                   ),
@@ -175,7 +175,7 @@ class _MinimeeSettingsScreenState extends ConsumerState<MinimeeSettingsScreen> {
                           style: TextStyle(
                             fontSize: 20,
                             fontWeight: FontWeight.w800,
-                            color: Color(0xFF4C1D95),
+                            color: Color(0xFF2D2927),
                           ),
                         ),
                         SizedBox(height: 5),
@@ -206,7 +206,7 @@ class _MinimeeSettingsScreenState extends ConsumerState<MinimeeSettingsScreen> {
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.dns_rounded, size: 16, color: Color(0xFF6D28D9)),
+                            Icon(Icons.dns_rounded, size: 16, color: Color(0xFF9F7376)),
                             SizedBox(width: 4),
                             Icon(Icons.verified_user_rounded, size: 16, color: Color(0xFF10B981)),
                           ],
@@ -231,7 +231,7 @@ class _MinimeeSettingsScreenState extends ConsumerState<MinimeeSettingsScreen> {
                 onTap: _editNameDialog,
                 embedded: true,
               ),
-              const Divider(height: 1, indent: 64, color: Color(0xFFF3EEFF)),
+              const Divider(height: 1, indent: 64, color: Color(0xFFF5E9EA)),
               _buildTile(
                 icon: Icons.logout_rounded,
                 iconColor: AppColors.expense,
@@ -275,7 +275,7 @@ class _MinimeeSettingsScreenState extends ConsumerState<MinimeeSettingsScreen> {
                 },
                 embedded: true,
               ),
-              const Divider(height: 1, indent: 64, color: Color(0xFFF3EEFF)),
+              const Divider(height: 1, indent: 64, color: Color(0xFFF5E9EA)),
               _buildTile(
                 icon: Icons.sms_rounded,
                 iconColor: AppColors.primary,
@@ -287,7 +287,7 @@ class _MinimeeSettingsScreenState extends ConsumerState<MinimeeSettingsScreen> {
                 },
                 embedded: true,
               ),
-              const Divider(height: 1, indent: 64, color: Color(0xFFF3EEFF)),
+              const Divider(height: 1, indent: 64, color: Color(0xFFF5E9EA)),
               _buildTile(
                 icon: Icons.history_rounded,
                 iconColor: AppColors.income,
@@ -299,7 +299,7 @@ class _MinimeeSettingsScreenState extends ConsumerState<MinimeeSettingsScreen> {
                 },
                 embedded: true,
               ),
-              const Divider(height: 1, indent: 64, color: Color(0xFFF3EEFF)),
+              const Divider(height: 1, indent: 64, color: Color(0xFFF5E9EA)),
               _buildTile(
                 icon: Icons.category_outlined,
                 iconColor: AppColors.primary,
@@ -308,7 +308,7 @@ class _MinimeeSettingsScreenState extends ConsumerState<MinimeeSettingsScreen> {
                 onTap: _showCategoriesManager,
                 embedded: true,
               ),
-              const Divider(height: 1, indent: 64, color: Color(0xFFF3EEFF)),
+              const Divider(height: 1, indent: 64, color: Color(0xFFF5E9EA)),
               _buildTile(
                 icon: Icons.vpn_key_rounded,
                 iconColor: AppColors.accent,
@@ -524,7 +524,7 @@ class _MinimeeSettingsScreenState extends ConsumerState<MinimeeSettingsScreen> {
       child: Row(
         children: [
           if (icon != null) ...[
-            Icon(icon, size: 17, color: const Color(0xFF6D28D9)),
+            Icon(icon, size: 17, color: const Color(0xFF9F7376)),
             const SizedBox(width: 6),
           ],
           Text(
@@ -545,10 +545,10 @@ class _MinimeeSettingsScreenState extends ConsumerState<MinimeeSettingsScreen> {
       decoration: BoxDecoration(
         color: AppColors.surface,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: const Color(0xFFEDE9FE)),
+        border: Border.all(color: const Color(0xFFF5E9EA)),
         boxShadow: [
           BoxShadow(
-            color: const Color(0xFF7C3AED).withOpacity(0.05),
+            color: const Color(0xFFBA8F92).withOpacity(0.05),
             blurRadius: 12,
             offset: const Offset(0, 4),
           ),

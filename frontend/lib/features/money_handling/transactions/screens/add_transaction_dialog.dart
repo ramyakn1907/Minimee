@@ -383,7 +383,7 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
                                 const SizedBox(width: 8),
                                 _typeBtn('income', 'Credit (In)', Icons.south_west_rounded, AppColors.income),
                                 const SizedBox(width: 8),
-                                _typeBtn('transfer', 'Inter-Bank', Icons.swap_horiz_rounded, const Color(0xFF5B4FE9)),
+                                _typeBtn('transfer', 'Inter-Bank', Icons.swap_horiz_rounded, const Color(0xFF9F7376)),
                               ],
                             ),
                             const SizedBox(height: 14),
@@ -420,7 +420,7 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
                                     ),
                                     const Padding(
                                       padding: EdgeInsets.symmetric(horizontal: 6),
-                                      child: Icon(Icons.arrow_forward_rounded, size: 18, color: Color(0xFF5B4FE9)),
+                                      child: Icon(Icons.arrow_forward_rounded, size: 18, color: Color(0xFF9F7376)),
                                     ),
                                     Expanded(
                                       child: DropdownButtonFormField<String>(
@@ -464,7 +464,7 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
                                               shape: BoxShape.circle,
                                               border: Border.all(color: const Color(0xFFDDD6FE)),
                                             ),
-                                            child: const Icon(Icons.add, size: 18, color: Color(0xFF5B4FE9)),
+                                            child: const Icon(Icons.add, size: 18, color: Color(0xFF9F7376)),
                                           ),
                                         ),
                                       ],
@@ -537,7 +537,7 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
                                   onTap: _promptAddCategory,
                                   child: const Text(
                                     '+ Add Category',
-                                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF5B4FE9)),
+                                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF9F7376)),
                                   ),
                                 ),
                                 child: _categories.isEmpty
@@ -564,9 +564,9 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
                                             child: Container(
                                               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                                               decoration: BoxDecoration(
-                                                color: sel ? const Color(0xFF5B4FE9) : const Color(0xFFFAF9FF),
+                                                color: sel ? const Color(0xFF9F7376) : const Color(0xFFFAF9FF),
                                                 borderRadius: BorderRadius.circular(10),
-                                                border: Border.all(color: sel ? const Color(0xFF5B4FE9) : _cardBorder),
+                                                border: Border.all(color: sel ? const Color(0xFF9F7376) : _cardBorder),
                                               ),
                                               child: Row(
                                                 mainAxisSize: MainAxisSize.min,
@@ -774,7 +774,7 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
               color: const Color(0xFFF2EEFF),
               borderRadius: BorderRadius.circular(10),
             ),
-            child: Icon(icon, size: 18, color: const Color(0xFF5B4FE9)),
+            child: Icon(icon, size: 18, color: const Color(0xFF9F7376)),
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -821,7 +821,7 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
         children: [
           Row(
             children: [
-              Icon(icon, size: 15, color: const Color(0xFF5B4FE9)),
+              Icon(icon, size: 15, color: const Color(0xFF9F7376)),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(

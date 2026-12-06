@@ -563,7 +563,7 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
                   colors: [
                     Color(0xFFFFF0F6),
                     Color(0xFFFCF7FA),
-                    Color(0xFFF3EEFF),
+                    Color(0xFFF5E9EA),
                   ],
                 ),
           color: _isDarkMode ? bg : null,
@@ -680,8 +680,8 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
                         _buildHeroQuickAction(
                           label: 'Progress',
                           icon: Icons.bar_chart_rounded,
-                          iconColor: const Color(0xFF7C3AED),
-                          bgColor: _isDarkMode ? surfaceAlt : const Color(0xFFEDE9FE),
+                          iconColor: const Color(0xFFBA8F92),
+                          bgColor: _isDarkMode ? surfaceAlt : const Color(0xFFF5E9EA),
                           textColor: textMain,
                           onTap: _openAnalyticsDashboard,
                         ),
@@ -926,7 +926,7 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
                         height: 58,
                         padding: const EdgeInsets.symmetric(horizontal: 12),
                         decoration: BoxDecoration(
-                          color: _isDarkMode ? surface : const Color(0xFFEDE9FE),
+                          color: _isDarkMode ? surface : const Color(0xFFF5E9EA),
                           borderRadius: BorderRadius.circular(20),
                           border: Border.all(
                             color: _isDarkMode ? border : const Color(0xFFDDD6FE),
@@ -935,7 +935,7 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            const Icon(Icons.event_note_rounded, color: Color(0xFF6D28D9), size: 20),
+                            const Icon(Icons.event_note_rounded, color: Color(0xFF9F7376), size: 20),
                             const SizedBox(width: 8),
                             Text(
                               'Add Task',
@@ -1057,12 +1057,12 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
                             width: 38,
                             height: 38,
                             decoration: BoxDecoration(
-                              color: _isDarkMode ? surfaceAlt : const Color(0xFFEDE9FE),
+                              color: _isDarkMode ? surfaceAlt : const Color(0xFFF5E9EA),
                               shape: BoxShape.circle,
                             ),
                             child: const Icon(
                               Icons.assignment_turned_in_outlined,
-                              color: Color(0xFF7C3AED),
+                              color: Color(0xFFBA8F92),
                               size: 20,
                             ),
                           ),

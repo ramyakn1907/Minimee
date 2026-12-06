@@ -276,12 +276,12 @@ class _MemoriesDiaryScreenState extends ConsumerState<MemoriesDiaryScreen> {
           : Container(
               decoration: BoxDecoration(
                 gradient: const LinearGradient(
-                  colors: [Color(0xFF8B5CF6), Color(0xFF6D28D9)],
+                  colors: [Color(0xFF8B5CF6), Color(0xFF9F7376)],
                 ),
                 borderRadius: BorderRadius.circular(28),
                 boxShadow: [
                   BoxShadow(
-                    color: const Color(0xFF6D28D9).withOpacity(0.32),
+                    color: const Color(0xFF9F7376).withOpacity(0.32),
                     blurRadius: 12,
                     offset: const Offset(0, 6),
                   ),
@@ -537,12 +537,12 @@ class _MemoriesDiaryScreenState extends ConsumerState<MemoriesDiaryScreen> {
                             fontSize: 22,
                             fontWeight: FontWeight.w800,
                             fontStyle: FontStyle.italic,
-                            color: const Color(0xFF4C1D95),
+                            color: const Color(0xFF2D2927),
                             letterSpacing: -0.3,
                           ),
                         ),
                         const SizedBox(width: 5),
-                        const Icon(Icons.favorite_border_rounded, size: 18, color: Color(0xFF7C3AED)),
+                        const Icon(Icons.favorite_border_rounded, size: 18, color: Color(0xFFBA8F92)),
                       ],
                     ),
                     const SizedBox(height: 3),
@@ -551,7 +551,7 @@ class _MemoriesDiaryScreenState extends ConsumerState<MemoriesDiaryScreen> {
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w500,
-                        color: Color(0xFF7C3AED),
+                        color: Color(0xFFBA8F92),
                       ),
                     ),
                   ],
@@ -583,10 +583,10 @@ class _MemoriesDiaryScreenState extends ConsumerState<MemoriesDiaryScreen> {
           decoration: BoxDecoration(
             color: AppColors.surface,
             borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: const Color(0xFFEDE9FE)),
+            border: Border.all(color: const Color(0xFFF5E9EA)),
             boxShadow: [
               BoxShadow(
-                color: const Color(0xFF7C3AED).withOpacity(0.06),
+                color: const Color(0xFFBA8F92).withOpacity(0.06),
                 blurRadius: 14,
                 offset: const Offset(0, 4),
               ),
@@ -691,11 +691,11 @@ class _MemoriesDiaryScreenState extends ConsumerState<MemoriesDiaryScreen> {
                 contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(24),
-                  borderSide: const BorderSide(color: Color(0xFFEDE9FE)),
+                  borderSide: const BorderSide(color: Color(0xFFF5E9EA)),
                 ),
                 enabledBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(24),
-                  borderSide: const BorderSide(color: Color(0xFFEDE9FE)),
+                  borderSide: const BorderSide(color: Color(0xFFF5E9EA)),
                 ),
               ),
             ),
@@ -707,7 +707,7 @@ class _MemoriesDiaryScreenState extends ConsumerState<MemoriesDiaryScreen> {
           decoration: BoxDecoration(
             color: AppColors.surface,
             borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: const Color(0xFFEDE9FE)),
+            border: Border.all(color: const Color(0xFFF5E9EA)),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -765,7 +765,7 @@ class _MemoriesDiaryScreenState extends ConsumerState<MemoriesDiaryScreen> {
       child: Icon(
         icon,
         size: 18,
-        color: active ? const Color(0xFF6D28D9) : AppColors.textSecondary,
+        color: active ? const Color(0xFF9F7376) : AppColors.textSecondary,
       ),
     );
     return InkWell(
@@ -774,7 +774,7 @@ class _MemoriesDiaryScreenState extends ConsumerState<MemoriesDiaryScreen> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
         decoration: BoxDecoration(
-          color: active ? const Color(0xFFEDE9FE) : Colors.transparent,
+          color: active ? const Color(0xFFF5E9EA) : Colors.transparent,
           borderRadius: BorderRadius.circular(16),
         ),
         child: iconWidget,
@@ -798,10 +798,10 @@ class _MemoriesDiaryScreenState extends ConsumerState<MemoriesDiaryScreen> {
       decoration: BoxDecoration(
         color: AppColors.surface,
         borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: const Color(0xFFEDE9FE)),
+        border: Border.all(color: const Color(0xFFF5E9EA)),
         boxShadow: [
           BoxShadow(
-            color: const Color(0xFF7C3AED).withOpacity(0.05),
+            color: const Color(0xFFBA8F92).withOpacity(0.05),
             blurRadius: 14,
             offset: const Offset(0, 4),
           ),
@@ -831,7 +831,7 @@ class _MemoriesDiaryScreenState extends ConsumerState<MemoriesDiaryScreen> {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.calendar_today_rounded, size: 15, color: Color(0xFF7C3AED)),
+                        const Icon(Icons.calendar_today_rounded, size: 15, color: Color(0xFFBA8F92)),
                         const SizedBox(width: 6),
                         Flexible(
                           child: Text(
@@ -864,7 +864,7 @@ class _MemoriesDiaryScreenState extends ConsumerState<MemoriesDiaryScreen> {
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFEDE9FE),
+                    color: const Color(0xFFF5E9EA),
                     borderRadius: BorderRadius.circular(14),
                   ),
                   child: const Text(
@@ -872,7 +872,7 @@ class _MemoriesDiaryScreenState extends ConsumerState<MemoriesDiaryScreen> {
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
-                      color: Color(0xFF6D28D9),
+                      color: Color(0xFF9F7376),
                     ),
                   ),
                 ),
@@ -950,7 +950,7 @@ class _MemoriesDiaryScreenState extends ConsumerState<MemoriesDiaryScreen> {
                           decoration: BoxDecoration(
                             gradient: isSelected
                                 ? const LinearGradient(
-                                    colors: [Color(0xFF9D7BF7), Color(0xFF7C3AED)],
+                                    colors: [Color(0xFF9D7BF7), Color(0xFFBA8F92)],
                                   )
                                 : null,
                             color: isSelected
@@ -958,7 +958,7 @@ class _MemoriesDiaryScreenState extends ConsumerState<MemoriesDiaryScreen> {
                                 : (postCount > 0 ? AppColors.surfaceVariant : Colors.transparent),
                             borderRadius: BorderRadius.circular(12),
                             border: isToday && !isSelected
-                                ? Border.all(color: const Color(0xFF7C3AED), width: 1.5)
+                                ? Border.all(color: const Color(0xFFBA8F92), width: 1.5)
                                 : null,
                           ),
                           child: Column(
@@ -1062,10 +1062,10 @@ class _MemoriesDiaryScreenState extends ConsumerState<MemoriesDiaryScreen> {
       decoration: BoxDecoration(
         color: AppColors.surface,
         borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: const Color(0xFFEDE9FE)),
+        border: Border.all(color: const Color(0xFFF5E9EA)),
         boxShadow: [
           BoxShadow(
-            color: const Color(0xFF7C3AED).withOpacity(0.05),
+            color: const Color(0xFFBA8F92).withOpacity(0.05),
             blurRadius: 14,
             offset: const Offset(0, 4),
           ),
@@ -1098,7 +1098,7 @@ class _MemoriesDiaryScreenState extends ConsumerState<MemoriesDiaryScreen> {
                       border: Border.all(color: const Color(0xFFDDD6FE)),
                       boxShadow: [
                         BoxShadow(
-                          color: const Color(0xFF7C3AED).withOpacity(0.10),
+                          color: const Color(0xFFBA8F92).withOpacity(0.10),
                           blurRadius: 10,
                           offset: const Offset(0, 4),
                         ),
@@ -1110,7 +1110,7 @@ class _MemoriesDiaryScreenState extends ConsumerState<MemoriesDiaryScreen> {
                         gradient: const LinearGradient(
                           begin: Alignment.topLeft,
                           end: Alignment.bottomRight,
-                          colors: [Color(0xFFFDE68A), Color(0xFFF472B6), Color(0xFFA78BFA)],
+                          colors: [Color(0xFFFDE68A), Color(0xFFF472B6), Color(0xFFD6B2B5)],
                         ),
                         borderRadius: BorderRadius.circular(8),
                       ),
@@ -1160,12 +1160,12 @@ class _MemoriesDiaryScreenState extends ConsumerState<MemoriesDiaryScreen> {
           Container(
             decoration: BoxDecoration(
               gradient: const LinearGradient(
-                colors: [Color(0xFF8B5CF6), Color(0xFF6D28D9)],
+                colors: [Color(0xFF8B5CF6), Color(0xFF9F7376)],
               ),
               borderRadius: BorderRadius.circular(24),
               boxShadow: [
                 BoxShadow(
-                  color: const Color(0xFF6D28D9).withOpacity(0.28),
+                  color: const Color(0xFF9F7376).withOpacity(0.28),
                   blurRadius: 10,
                   offset: const Offset(0, 4),
                 ),

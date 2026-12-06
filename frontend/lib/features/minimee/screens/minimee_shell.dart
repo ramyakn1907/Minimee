@@ -6,6 +6,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/mindful_illustrations.dart';
 import '../../../shared/services/finance_api_service.dart';
 import '../../money_handling/money_handling_module.dart';
 import '../../todo/screens/todo_screen.dart';
@@ -272,19 +274,32 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      backgroundColor: AppColors.background,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) => DraggableScrollableSheet(
           expand: false,
           initialChildSize: 0.6,
           maxChildSize: 0.9,
           builder: (_, scrollCtrl) => Padding(
-            padding: const EdgeInsets.all(18),
+            padding: const EdgeInsets.all(20),
             child: Column(
               children: [
+                Container(
+                  width: 38,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 14),
+                  decoration: BoxDecoration(
+                    color: AppColors.border,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text('Notifications', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                    const Text('Notifications', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
                     if (items.isNotEmpty)
                       TextButton(
                         onPressed: () async {
@@ -292,7 +307,7 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
                           items.clear();
                           setSheetState(() {});
                         },
-                        child: const Text('Clear All'),
+                        child: const Text('Clear All', style: TextStyle(color: AppColors.primaryDark)),
                       ),
                   ],
                 ),
@@ -301,7 +316,7 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
                   child: items.isEmpty
                       ? const Center(
                           child: Text(
-                            'No notifications yet.',
+                            'All calm — no notifications yet.',
                             style: TextStyle(color: AppColors.textSecondary),
                           ),
                         )
@@ -320,10 +335,10 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
                             return ListTile(
                               leading: CircleAvatar(
                                 backgroundColor: AppColors.primaryContainer,
-                                child: Icon(icon, size: 19, color: AppColors.primary),
+                                child: Icon(icon, size: 19, color: AppColors.primaryDark),
                               ),
                               title: Text(n.title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
-                              subtitle: Text(n.body, style: const TextStyle(fontSize: 12.5)),
+                              subtitle: Text(n.body, style: const TextStyle(fontSize: 12.5, color: AppColors.textSecondary)),
                             );
                           },
                         ),
@@ -350,13 +365,13 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
       case 1:
         return 'Money Tracker';
       case 2:
-        return 'To-Do';
+        return 'To-Do Planner';
       case 3:
         return 'Memories Diary';
       case 4:
         return 'Settings & Backup';
       default:
-        return 'Minimee';
+        return 'MINIMEE';
     }
   }
 
@@ -365,19 +380,20 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
     Widget body;
     switch (_selectedIndex) {
       case 1:
-        body = MoneyHandlingModule(tabNotifier: _moneyTabNotifier);
+        body = MoneyHandlingModule(key: const ValueKey('money'), tabNotifier: _moneyTabNotifier);
         break;
       case 2:
-        body = const TodoScreen();
+        body = const TodoScreen(key: ValueKey('todo'));
         break;
       case 3:
-        body = const MemoriesDiaryScreen();
+        body = const MemoriesDiaryScreen(key: ValueKey('diary'));
         break;
       case 4:
-        body = MinimeeSettingsScreen(onProfileUpdated: _loadProfile);
+        body = MinimeeSettingsScreen(key: const ValueKey('settings'), onProfileUpdated: _loadProfile);
         break;
       default:
         body = MinimeeDashboardScreen(
+          key: const ValueKey('home'),
           onOpenMoneyTracker: () => _switchTab(1),
           onOpenTodo: () => _switchTab(2),
           onOpenDiary: () => _switchTab(3),
@@ -398,200 +414,220 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
         }
       },
       child: Scaffold(
-      appBar: AppBar(
-        backgroundColor: const Color(0xFFF6F2FF),
-        surfaceTintColor: Colors.transparent,
-        title: Row(
-          children: [
-            if (_selectedIndex == 0) ...[
-              Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: AppColors.primaryContainer,
-                  borderRadius: BorderRadius.circular(10),
+        backgroundColor: AppColors.background,
+        appBar: AppBar(
+          backgroundColor: _selectedIndex == 0 ? AppColors.peach.withValues(alpha: 0.45) : AppColors.background,
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          title: _selectedIndex == 0
+              ? Text(
+                  'MINIMEE',
+                  style: AppTheme.displaySerif(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 2.6,
+                    color: AppColors.textPrimary,
+                  ),
+                )
+              : Text(_titleForIndex(_selectedIndex)),
+          actions: [
+            ValueListenableBuilder<int>(
+              valueListenable: NotificationService.instance.unreadCount,
+              builder: (_, unread, __) => IconButton(
+                icon: Badge(
+                  isLabelVisible: unread > 0,
+                  backgroundColor: AppColors.peachAccent,
+                  label: Text('$unread'),
+                  child: const Icon(Icons.notifications_none_rounded),
                 ),
-                child: const Icon(Icons.auto_awesome_rounded, size: 18, color: AppColors.primary),
+                tooltip: 'Notifications',
+                onPressed: _showNotificationsSheet,
               ),
-              const SizedBox(width: 8),
-            ],
-            Text(_titleForIndex(_selectedIndex)),
+            ),
+            if (_selectedIndex != 4)
+              IconButton(
+                icon: const Icon(Icons.tune_rounded),
+                tooltip: 'Settings & Backup',
+                onPressed: () => _switchTab(4),
+              ),
+            const SizedBox(width: 4),
           ],
         ),
-        actions: [
-          ValueListenableBuilder<int>(
-            valueListenable: NotificationService.instance.unreadCount,
-            builder: (_, unread, __) => IconButton(
-              icon: Badge(
-                isLabelVisible: unread > 0,
-                backgroundColor: const Color(0xFFEF4444),
-                label: Text('$unread'),
-                child: const Icon(Icons.notifications_outlined),
-              ),
-              tooltip: 'Notifications',
-              onPressed: _showNotificationsSheet,
-            ),
-          ),
-          if (_selectedIndex != 4)
-            IconButton(
-              icon: const Icon(Icons.settings_outlined),
-              tooltip: 'Settings & Backup',
-              onPressed: () => _switchTab(4),
-            ),
-        ],
-      ),
-      drawer: Drawer(
-        backgroundColor: AppColors.surface,
-        child: SafeArea(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // Cute Minimee Menu Header
-              Container(
-                margin: const EdgeInsets.all(14),
-                padding: const EdgeInsets.all(18),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFF5B4FE9), Color(0xFF8B5CF6)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
+        drawer: Drawer(
+          backgroundColor: AppColors.background,
+          child: SafeArea(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Serene Botanical Menu Header
+                Container(
+                  margin: const EdgeInsets.all(16),
+                  padding: const EdgeInsets.all(18),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [AppColors.peach, AppColors.primaryContainer],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: AppColors.border),
                   ),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.2),
-                            borderRadius: BorderRadius.circular(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const AnimatedMinimeeMascot(size: 42, showHalo: false),
+                          const SizedBox(width: 12),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'MINIMEE',
+                                style: AppTheme.displaySerif(
+                                  fontSize: 19,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 2.0,
+                                ),
+                              ),
+                              Text(
+                                'Hi, $_userName',
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                            ],
                           ),
-                          child: const Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 22),
-                        ),
-                        const SizedBox(width: 10),
-                        const Text(
-                          'Minimee',
-                          style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: Colors.white),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      'Hi, $_userName! ✨',
-                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: Colors.white),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Local-First Personal Assistant',
-                      style: TextStyle(fontSize: 11.5, color: Colors.white.withOpacity(0.85)),
-                    ),
-                  ],
-                ),
-              ),
-
-              _buildMenuTile(
-                index: 0,
-                icon: Icons.home_rounded,
-                label: 'Minimee Dashboard',
-                subtitle: 'Home overview',
-              ),
-
-              const Padding(
-                padding: EdgeInsets.fromLTRB(20, 14, 16, 6),
-                child: Text(
-                  'MENU TABS',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                    color: AppColors.textMuted,
-                    letterSpacing: 0.8,
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      const Text(
+                        'Calm, local-first personal companion',
+                        style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+                      ),
+                    ],
                   ),
                 ),
-              ),
 
-              _buildMenuTile(
-                index: 1,
-                icon: Icons.account_balance_wallet_rounded,
-                label: 'Money Tracker',
-                subtitle: 'Expenses, mail sync & budgets',
-              ),
-              _buildMenuTile(
-                index: 2,
-                icon: Icons.checklist_rounded,
-                label: 'To-Do',
-                subtitle: 'Tasks & reminders',
-              ),
-              _buildMenuTile(
-                index: 3,
-                icon: Icons.auto_stories_rounded,
-                label: 'Memories Diary',
-                subtitle: 'Notion-style journal & photos',
-              ),
-
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                child: Divider(),
-              ),
-
-              _buildMenuTile(
-                index: 4,
-                icon: Icons.settings_rounded,
-                label: 'Settings',
-                subtitle: 'Backup, Groq key & Gmail IDs',
-              ),
-
-              const Spacer(),
-
-              const Padding(
-                padding: EdgeInsets.all(16),
-                child: Text(
-                  'Stored locally on device storage',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 11, color: AppColors.textMuted),
+                _buildMenuTile(
+                  index: 0,
+                  icon: Icons.home_rounded,
+                  label: 'Home Space',
+                  subtitle: 'Mood check-in & overview',
                 ),
-              ),
-            ],
+
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(20, 14, 16, 6),
+                  child: Text(
+                    'YOUR SPACES',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.textMuted,
+                      letterSpacing: 1.1,
+                    ),
+                  ),
+                ),
+
+                _buildMenuTile(
+                  index: 1,
+                  icon: Icons.account_balance_wallet_rounded,
+                  label: 'Money Tracker',
+                  subtitle: 'Expenses, mail sync & budgets',
+                ),
+                _buildMenuTile(
+                  index: 2,
+                  icon: Icons.checklist_rounded,
+                  label: 'To-Do Planner',
+                  subtitle: 'Daily routines & reminders',
+                ),
+                _buildMenuTile(
+                  index: 3,
+                  icon: Icons.auto_stories_rounded,
+                  label: 'Memories Diary',
+                  subtitle: 'Notion-style journal & photos',
+                ),
+
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                  child: Divider(),
+                ),
+
+                _buildMenuTile(
+                  index: 4,
+                  icon: Icons.settings_rounded,
+                  label: 'Settings & Backup',
+                  subtitle: 'Drive backup, Groq key & Gmail IDs',
+                ),
+
+                const Spacer(),
+
+                const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text(
+                    'Stored privately on device storage',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 11, color: AppColors.textMuted),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
-      ),
-      body: Column(
-        children: [
-          ValueListenableBuilder<bool>(
-            valueListenable: ApiClient.isWakingServer,
-            builder: (_, waking, __) {
-              if (!waking) return const SizedBox.shrink();
-              return Container(
-                width: double.infinity,
-                color: const Color(0xFFEDE9FE),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                child: const Row(
-                  children: [
-                    SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                    SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Waking up server, please wait a moment...',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFF4C1D95),
+        body: Column(
+          children: [
+            ValueListenableBuilder<bool>(
+              valueListenable: ApiClient.isWakingServer,
+              builder: (_, waking, __) {
+                if (!waking) return const SizedBox.shrink();
+                return Container(
+                  width: double.infinity,
+                  color: AppColors.primaryContainer,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  child: const Row(
+                    children: [
+                      SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppColors.primaryDark,
                         ),
                       ),
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-          Expanded(child: body),
-        ],
-      ),
+                      SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Waking up server, please wait a moment...',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+            Expanded(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 260),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                child: body,
+              ),
+            ),
+          ],
+        ),
+        bottomNavigationBar: _selectedIndex == 1
+            ? null
+            : _SereneBottomBar(
+                selectedIndex: _selectedIndex,
+                onSelect: _switchTab,
+              ),
       ),
     );
   }
@@ -608,13 +644,13 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
       child: ListTile(
         selected: selected,
         selectedTileColor: AppColors.primaryContainer,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        leading: Icon(icon, color: selected ? AppColors.primary : AppColors.textSecondary),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        leading: Icon(icon, color: selected ? AppColors.primaryDark : AppColors.textSecondary),
         title: Text(
           label,
           style: TextStyle(
             fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-            color: selected ? AppColors.primary : AppColors.textPrimary,
+            color: selected ? AppColors.textPrimary : AppColors.textPrimary,
           ),
         ),
         subtitle: Text(
@@ -623,8 +659,141 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
         ),
         onTap: () {
           _switchTab(index);
-          Navigator.pop(context); // Close menu drawer
+          Navigator.pop(context);
         },
+      ),
+    );
+  }
+}
+
+/// High-end serene bottom navigation bar matching the reference image:
+/// Home, Money, To-Do, Diary, and the animated Tangerine Buddy for Settings/Profile.
+class _SereneBottomBar extends StatelessWidget {
+  final int selectedIndex;
+  final ValueChanged<int> onSelect;
+
+  const _SereneBottomBar({
+    required this.selectedIndex,
+    required this.onSelect,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        border: const Border(top: BorderSide(color: AppColors.border, width: 0.8)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 16,
+            offset: const Offset(0, -4),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 64,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceAround,
+            children: [
+              _NavItem(
+                icon: Icons.home_outlined,
+                selectedIcon: Icons.home_rounded,
+                label: 'Home',
+                selected: selectedIndex == 0,
+                onTap: () => onSelect(0),
+              ),
+              _NavItem(
+                icon: Icons.account_balance_wallet_outlined,
+                selectedIcon: Icons.account_balance_wallet_rounded,
+                label: 'Money',
+                selected: selectedIndex == 1,
+                onTap: () => onSelect(1),
+              ),
+              _NavItem(
+                icon: Icons.check_circle_outline_rounded,
+                selectedIcon: Icons.check_circle_rounded,
+                label: 'To-Do',
+                selected: selectedIndex == 2,
+                onTap: () => onSelect(2),
+              ),
+              _NavItem(
+                icon: Icons.menu_book_outlined,
+                selectedIcon: Icons.menu_book_rounded,
+                label: 'Diary',
+                selected: selectedIndex == 3,
+                onTap: () => onSelect(3),
+              ),
+              GestureDetector(
+                onTap: () => onSelect(4),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 220),
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: selectedIndex == 4 ? AppColors.peachAccent : Colors.transparent,
+                      width: 2,
+                    ),
+                  ),
+                  child: const AnimatedMinimeeMascot(size: 36, showHalo: false),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _NavItem extends StatelessWidget {
+  final IconData icon;
+  final IconData selectedIcon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _NavItem({
+    required this.icon,
+    required this.selectedIcon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 180),
+              child: Icon(
+                selected ? selectedIcon : icon,
+                key: ValueKey(selected),
+                size: 22,
+                color: selected ? AppColors.textPrimary : AppColors.textMuted,
+              ),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? AppColors.textPrimary : AppColors.textMuted,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

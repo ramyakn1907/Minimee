@@ -257,7 +257,7 @@ class _RecurringPaymentsScreenState extends ConsumerState<RecurringPaymentsScree
                                     ),
                                     child: Icon(
                                       paidThisMonth ? Icons.check_circle_rounded : Icons.event_repeat_rounded,
-                                      color: paidThisMonth ? AppColors.income : const Color(0xFF5B4FE9),
+                                      color: paidThisMonth ? AppColors.income : const Color(0xFF9F7376),
                                       size: 22,
                                     ),
                                   ),

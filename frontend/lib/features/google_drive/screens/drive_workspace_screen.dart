@@ -122,7 +122,7 @@ class _DriveWorkspaceScreenState extends ConsumerState<DriveWorkspaceScreen> {
                   padding: const EdgeInsets.all(20),
                   decoration: BoxDecoration(
                     gradient: const LinearGradient(
-                      colors: [Color(0xFF5B4FE9), Color(0xFF7C3AED)],
+                      colors: [Color(0xFF9F7376), Color(0xFFBA8F92)],
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
                     ),

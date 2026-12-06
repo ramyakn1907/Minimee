@@ -3,6 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../core/config/api_config.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/mindful_animations.dart';
+import '../../../core/widgets/mindful_illustrations.dart';
 import '../../../shared/services/finance_api_service.dart';
 import '../../minimee/screens/minimee_shell.dart';
 
@@ -182,270 +185,340 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.background,
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 24.0),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 440),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  // Cute Minimee Avatar Badge
-                  Container(
-                    width: 88,
-                    height: 88,
-                    decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: [Color(0xFF6C5CE7), Color(0xFFA78BFA)],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      ),
-                      borderRadius: BorderRadius.circular(28),
-                      boxShadow: [
-                        BoxShadow(
-                          color: AppColors.primary.withOpacity(0.25),
-                          blurRadius: 20,
-                          offset: const Offset(0, 8),
+      body: AnimatedCloudBackdrop(
+        skyHeight: 300,
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 20.0),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 440),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    // Editorial brand wordmark matching MIND&ME reference
+                    FadeSlideIn(
+                      delay: const Duration(milliseconds: 60),
+                      child: Text(
+                        'MINIMEE',
+                        style: AppTheme.displaySerif(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w500,
+                          letterSpacing: 3.2,
+                          color: AppColors.textPrimary,
                         ),
-                      ],
-                    ),
-                    child: const Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 42),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 22),
-
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: AppColors.primaryContainer,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: const Text(
-                      '✨ Personal Companion',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.primary,
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  const Text(
-                    'Hi! I\'m Minimee',
-                    style: TextStyle(
-                      fontSize: 30,
-                      fontWeight: FontWeight.w800,
-                      color: AppColors.textPrimary,
-                      letterSpacing: -0.5,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Your cozy space for daily To-Dos and Money Tracking — stored privately on your own device.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 14, color: AppColors.textSecondary, height: 1.5),
-                  ),
-                  const SizedBox(height: 28),
-
-                  // Login / Create Account Card
-                  Container(
-                    padding: const EdgeInsets.all(22),
-                    decoration: BoxDecoration(
-                      color: AppColors.surface,
-                      borderRadius: BorderRadius.circular(22),
-                      border: Border.all(color: AppColors.border),
-                      boxShadow: [
-                        BoxShadow(
-                          color: AppColors.primary.withOpacity(0.05),
-                          blurRadius: 16,
-                          offset: const Offset(0, 6),
+                    const SizedBox(height: 6),
+                    FadeSlideIn(
+                      delay: const Duration(milliseconds: 120),
+                      child: const Text(
+                        'Create Space\nfor Stillness',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 32,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF5A524E),
+                          letterSpacing: -0.6,
+                          height: 1.08,
                         ),
-                      ],
+                      ),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
+                    const SizedBox(height: 12),
+                    FadeSlideIn(
+                      delay: const Duration(milliseconds: 180),
+                      child: const FloatingBob(
+                        amplitude: 5,
+                        child: StillnessHeroIllustration(size: 148),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    FadeSlideIn(
+                      delay: const Duration(milliseconds: 220),
+                      child: const Text(
+                        'Your calm personal space for daily To-Dos, Money Tracking & Memories — privately stored on your device.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: AppColors.textSecondary,
+                          height: 1.45,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 22),
+
+                    // Elevated Serene Auth Card
+                    FadeSlideIn(
+                      delay: const Duration(milliseconds: 280),
+                      child: Container(
+                        padding: const EdgeInsets.all(22),
+                        decoration: BoxDecoration(
+                          color: AppColors.surface,
+                          borderRadius: BorderRadius.circular(28),
+                          border: Border.all(color: AppColors.border),
+                          boxShadow: [
+                            BoxShadow(
+                              color: AppColors.primary.withValues(alpha: 0.08),
+                              blurRadius: 24,
+                              offset: const Offset(0, 10),
+                            ),
+                          ],
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Expanded(
-                              child: ChoiceChip(
-                                label: const Center(child: Text('Create Account')),
-                                selected: _isCreateAccount,
-                                onSelected: (_) => setState(() {
-                                  _isCreateAccount = true;
-                                  _errorMessage = null;
-                                }),
+                            // Segmented Pill Switcher
+                            Container(
+                              padding: const EdgeInsets.all(4),
+                              decoration: BoxDecoration(
+                                color: AppColors.surfaceVariant,
+                                borderRadius: BorderRadius.circular(24),
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: _AuthModePill(
+                                      label: 'Create Account',
+                                      selected: _isCreateAccount,
+                                      onTap: () => setState(() {
+                                        _isCreateAccount = true;
+                                        _errorMessage = null;
+                                      }),
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: _AuthModePill(
+                                      label: 'Sign In',
+                                      selected: !_isCreateAccount,
+                                      onTap: () => setState(() {
+                                        _isCreateAccount = false;
+                                        _errorMessage = null;
+                                      }),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: ChoiceChip(
-                                label: const Center(child: Text('Sign In')),
-                                selected: !_isCreateAccount,
-                                onSelected: (_) => setState(() {
-                                  _isCreateAccount = false;
-                                  _errorMessage = null;
-                                }),
+                            const SizedBox(height: 16),
+                            Text(
+                              _isCreateAccount ? 'Begin your calm routine' : 'Welcome back',
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            const Text(
+                              'Internet is required to sign in (one active device at a time). Once signed in, all features work offline too.',
+                              style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary, height: 1.35),
+                            ),
+                            const SizedBox(height: 14),
+                            if (_isCreateAccount) ...[
+                              TextField(
+                                controller: _nameController,
+                                textCapitalization: TextCapitalization.words,
+                                decoration: const InputDecoration(
+                                  hintText: 'Your Name (e.g. Amelia)',
+                                  prefixIcon: Icon(Icons.spa_outlined, color: AppColors.primary),
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                            ],
+                            TextField(
+                              controller: _userIdController,
+                              autocorrect: false,
+                              decoration: const InputDecoration(
+                                hintText: 'User ID (e.g. amelia123)',
+                                prefixIcon: Icon(Icons.person_outline_rounded, color: AppColors.primary),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            TextField(
+                              controller: _passwordController,
+                              obscureText: _obscurePassword,
+                              onSubmitted: (_) => _handleAuthSubmit(),
+                              decoration: InputDecoration(
+                                hintText: 'Password',
+                                prefixIcon: const Icon(Icons.lock_outline_rounded, color: AppColors.primary),
+                                suffixIcon: IconButton(
+                                  icon: Icon(
+                                    _obscurePassword ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                                    size: 20,
+                                    color: AppColors.textSecondary,
+                                  ),
+                                  onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
+                                ),
+                              ),
+                            ),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: TextButton(
+                                onPressed: _showForgotCredentialsDialog,
+                                child: const Text(
+                                  'Forgot User ID / Password?',
+                                  style: TextStyle(fontSize: 12, color: AppColors.primaryDark),
+                                ),
+                              ),
+                            ),
+                            if (_errorMessage != null) ...[
+                              const SizedBox(height: 4),
+                              Container(
+                                padding: const EdgeInsets.all(11),
+                                decoration: BoxDecoration(
+                                  color: AppColors.expenseBackground,
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.error_outline, color: AppColors.expense, size: 18),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        _errorMessage!,
+                                        style: const TextStyle(color: AppColors.expense, fontSize: 12),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 14),
+                            BouncyTapCard(
+                              onTap: _isLoading ? null : _handleAuthSubmit,
+                              child: Container(
+                                width: double.infinity,
+                                height: 52,
+                                decoration: BoxDecoration(
+                                  color: _isLoading
+                                      ? AppColors.primary.withValues(alpha: 0.6)
+                                      : AppColors.primary,
+                                  borderRadius: BorderRadius.circular(28),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: AppColors.primary.withValues(alpha: 0.28),
+                                      blurRadius: 14,
+                                      offset: const Offset(0, 6),
+                                    ),
+                                  ],
+                                ),
+                                child: Center(
+                                  child: _isLoading
+                                      ? const SizedBox(
+                                          width: 20,
+                                          height: 20,
+                                          child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                                        )
+                                      : Text(
+                                          _isCreateAccount ? 'Start my Journey' : 'Sign In',
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 15.5,
+                                          ),
+                                        ),
+                                ),
                               ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 14),
-                        Text(
-                          _isCreateAccount ? 'Create your Minimee account' : 'Sign in to your account',
-                          style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.textPrimary,
-                          ),
+                      ),
+                    ),
+
+                    const SizedBox(height: 18),
+
+                    // Reinstall / Restore from Google Drive Option
+                    FadeSlideIn(
+                      delay: const Duration(milliseconds: 340),
+                      child: Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: AppColors.surfaceVariant.withValues(alpha: 0.7),
+                          borderRadius: BorderRadius.circular(22),
+                          border: Border.all(color: AppColors.border),
                         ),
-                        const SizedBox(height: 4),
-                        const Text(
-                          'Internet is required to sign in (one active device at a time). Once signed in, all features work offline too.',
-                          style: TextStyle(fontSize: 12, color: AppColors.textSecondary, height: 1.35),
-                        ),
-                        const SizedBox(height: 14),
-                        if (_isCreateAccount) ...[
-                          TextField(
-                            controller: _nameController,
-                            textCapitalization: TextCapitalization.words,
-                            decoration: const InputDecoration(
-                              hintText: 'Your Name (e.g. Harini)',
-                              prefixIcon: Icon(Icons.face_retouching_natural_rounded, color: AppColors.primary),
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                        ],
-                        TextField(
-                          controller: _userIdController,
-                          autocorrect: false,
-                          decoration: const InputDecoration(
-                            hintText: 'User ID (e.g. harini123)',
-                            prefixIcon: Icon(Icons.person_outline_rounded, color: AppColors.primary),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: _passwordController,
-                          obscureText: _obscurePassword,
-                          onSubmitted: (_) => _handleAuthSubmit(),
-                          decoration: InputDecoration(
-                            hintText: 'Password',
-                            prefixIcon: const Icon(Icons.lock_outline_rounded, color: AppColors.primary),
-                            suffixIcon: IconButton(
-                              icon: Icon(
-                                _obscurePassword ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-                                size: 20,
-                              ),
-                              onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
-                            ),
-                          ),
-                        ),
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: TextButton(
-                            onPressed: _showForgotCredentialsDialog,
-                            child: const Text(
-                              'Forgot User ID / Password?',
-                              style: TextStyle(fontSize: 12),
-                            ),
-                          ),
-                        ),
-                        if (_errorMessage != null) ...[
-                          const SizedBox(height: 6),
-                          Container(
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: AppColors.expenseBackground,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Row(
+                        child: Column(
+                          children: [
+                            const Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                const Icon(Icons.error_outline, color: AppColors.expense, size: 18),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    _errorMessage!,
-                                    style: const TextStyle(color: AppColors.expense, fontSize: 12),
-                                  ),
+                                Icon(Icons.cloud_download_outlined, size: 18, color: AppColors.googleDriveGreen),
+                                SizedBox(width: 8),
+                                Text(
+                                  'Reinstalling Minimee?',
+                                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.textPrimary),
                                 ),
                               ],
                             ),
-                          ),
-                        ],
-                        const SizedBox(height: 14),
-                        SizedBox(
-                          width: double.infinity,
-                          height: 50,
-                          child: ElevatedButton.icon(
-                            onPressed: _isLoading ? null : _handleAuthSubmit,
-                            icon: _isLoading
-                                ? const SizedBox(
-                                    width: 18,
-                                    height: 18,
-                                    child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
-                                  )
-                                : const Icon(Icons.arrow_forward_rounded),
-                            label: Text(
-                              _isLoading
-                                  ? 'Connecting...'
-                                  : (_isCreateAccount ? 'Create Account & Start' : 'Sign In'),
+                            const SizedBox(height: 6),
+                            const Text(
+                              'Restore your saved Money Tracker, To-Dos & Settings directly from your Google Drive backup.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 12, color: AppColors.textSecondary, height: 1.4),
                             ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                  const SizedBox(height: 22),
-
-                  // Reinstall / Restore from Google Drive Option
-                  Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: AppColors.surfaceVariant,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: AppColors.border),
-                    ),
-                    child: Column(
-                      children: [
-                        const Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(Icons.cloud_download_outlined, size: 18, color: AppColors.googleDriveGreen),
-                            SizedBox(width: 8),
-                            Text(
-                              'Reinstalling Minimee?',
-                              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.textPrimary),
+                            const SizedBox(height: 12),
+                            SizedBox(
+                              width: double.infinity,
+                              child: OutlinedButton.icon(
+                                onPressed: _isLoading ? null : _handleRestoreFromDrive,
+                                icon: const Icon(Icons.add_to_drive_rounded, color: AppColors.googleDriveGreen, size: 18),
+                                label: const Text('Restore Backup from Google Drive'),
+                              ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 6),
-                        const Text(
-                          'Restore your saved Money Tracker, To-Dos & Settings directly from your Google Drive backup to local storage.',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(fontSize: 12, color: AppColors.textSecondary, height: 1.4),
-                        ),
-                        const SizedBox(height: 12),
-                        SizedBox(
-                          width: double.infinity,
-                          child: OutlinedButton.icon(
-                            onPressed: _isLoading ? null : _handleRestoreFromDrive,
-                            icon: const Icon(Icons.add_to_drive_rounded, color: AppColors.googleDriveGreen, size: 18),
-                            label: const Text('Restore Backup from Google Drive'),
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AuthModePill extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _AuthModePill({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.surface : Colors.transparent,
+          borderRadius: BorderRadius.circular(20),
+          boxShadow: selected
+              ? [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.05),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
+                  ),
+                ]
+              : null,
+        ),
+        child: Center(
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+              color: selected ? AppColors.textPrimary : AppColors.textSecondary,
             ),
           ),
         ),

@@ -325,7 +325,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                           icon: Icons.mail_outline_rounded,
                           label: 'Gmail',
                           bgColor: const Color(0xFFFAF9FF),
-                          iconColor: const Color(0xFF5B4FE9),
+                          iconColor: const Color(0xFF9F7376),
                           onTap: () => Navigator.push(
                             context,
                             MaterialPageRoute(builder: (_) => const GmailAllowlistScreen()),
@@ -338,7 +338,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                           icon: Icons.sms_outlined,
                           label: 'SMS',
                           bgColor: const Color(0xFFFAF9FF),
-                          iconColor: const Color(0xFF5B4FE9),
+                          iconColor: const Color(0xFF9F7376),
                           onTap: () => Navigator.push(
                             context,
                             MaterialPageRoute(builder: (_) => const SmsSyncScreen()),
@@ -373,7 +373,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                           children: [
                             const Row(
                               children: [
-                                Icon(Icons.account_balance_outlined, size: 19, color: Color(0xFF5B4FE9)),
+                                Icon(Icons.account_balance_outlined, size: 19, color: Color(0xFF9F7376)),
                                 SizedBox(width: 8),
                                 Text(
                                   'Bank Accounts',
@@ -395,7 +395,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                   style: TextStyle(
                                     fontSize: 12.5,
                                     fontWeight: FontWeight.w700,
-                                    color: Color(0xFF5B4FE9),
+                                    color: Color(0xFF9F7376),
                                   ),
                                 ),
                               ),
@@ -461,7 +461,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                             color: const Color(0xFFF3F0FF),
                                             shape: BoxShape.circle,
                                           ),
-                                          child: const Icon(Icons.chevron_right_rounded, size: 16, color: Color(0xFF5B4FE9)),
+                                          child: const Icon(Icons.chevron_right_rounded, size: 16, color: Color(0xFF9F7376)),
                                         ),
                                       ],
                                     ),
@@ -491,7 +491,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                             ),
                             Text(
                               '(${_dashboard?.currentMonth ?? "Current"})',
-                              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: Color(0xFF5B4FE9)),
+                              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: Color(0xFF9F7376)),
                             ),
                           ],
                         ),
@@ -579,7 +579,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               ).then((_) => _loadDashboard());
             },
             backgroundColor: Colors.white,
-            foregroundColor: const Color(0xFF5B4FE9),
+            foregroundColor: const Color(0xFF9F7376),
             elevation: 3,
             icon: const Icon(Icons.chat_bubble_rounded, size: 18),
             label: Text(
