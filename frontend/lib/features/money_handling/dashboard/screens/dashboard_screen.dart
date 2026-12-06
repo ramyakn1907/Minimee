@@ -195,8 +195,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     if (res == true) _loadDashboard();
   }
 
-  static const _bgLavender = Color(0xFFF5F3FF);
-  static const _cardBorder = Color(0xFFECE8FA);
+  static const _bgLavender = Color(0xFFFAF7F2);
+  static const _cardBorder = Color(0xFFEBE3DA);
 
   @override
   Widget build(BuildContext context) {
@@ -224,14 +224,14 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     padding: const EdgeInsets.fromLTRB(20, 18, 18, 18),
                     decoration: BoxDecoration(
                       gradient: const LinearGradient(
-                        colors: [Color(0xFF7B6CF6), Color(0xFF9F8DFC)],
+                        colors: [Color(0xFFBA8F92), Color(0xFFD2A8AB)],
                         begin: Alignment.topLeft,
                         end: Alignment.bottomRight,
                       ),
                       borderRadius: BorderRadius.circular(24),
                       boxShadow: [
                         BoxShadow(
-                          color: const Color(0xFF7B6CF6).withValues(alpha: 0.28),
+                          color: const Color(0xFFBA8F92).withValues(alpha: 0.28),
                           blurRadius: 18,
                           offset: const Offset(0, 8),
                         ),
@@ -324,7 +324,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         child: _buildQuickActionTile(
                           icon: Icons.mail_outline_rounded,
                           label: 'Gmail',
-                          bgColor: const Color(0xFFFAF9FF),
+                          bgColor: const Color(0xFFF9EBE2),
                           iconColor: const Color(0xFF9F7376),
                           onTap: () => Navigator.push(
                             context,
@@ -337,7 +337,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         child: _buildQuickActionTile(
                           icon: Icons.sms_outlined,
                           label: 'SMS',
-                          bgColor: const Color(0xFFFAF9FF),
+                          bgColor: const Color(0xFFF9EBE2),
                           iconColor: const Color(0xFF9F7376),
                           onTap: () => Navigator.push(
                             context,
@@ -449,7 +449,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                                 style: const TextStyle(
                                                   fontSize: 16,
                                                   fontWeight: FontWeight.w800,
-                                                  color: Color(0xFF4F46E5),
+                                                  color: Color(0xFF9F7376),
                                                 ),
                                               ),
                                             ],
@@ -599,7 +599,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 builder: (_) => const AddTransactionDialog(),
               ).then((_) => _loadDashboard());
             },
-            backgroundColor: const Color(0xFF7B6CF6),
+            backgroundColor: const Color(0xFFBA8F92),
             foregroundColor: Colors.white,
             tooltip: 'Add Transaction',
             child: const Icon(Icons.add),

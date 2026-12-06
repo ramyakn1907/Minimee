@@ -321,18 +321,22 @@ class _ConfirmationChatScreenState extends ConsumerState<ConfirmationChatScreen>
                       ? ListView(
                           padding: const EdgeInsets.all(20),
                           children: [
-                            const Icon(Icons.smart_toy_outlined, size: 46, color: AppColors.primary),
+                            const CircleAvatar(
+                              radius: 26,
+                              backgroundColor: AppColors.primaryContainer,
+                              child: Icon(Icons.auto_awesome_rounded, size: 26, color: AppColors.primaryDark),
+                            ),
                             const SizedBox(height: 12),
                             const Text(
-                              'All Caught Up! Chat Anytime',
+                              'Hi, I\'m Blue — All Caught Up!',
                               textAlign: TextAlign.center,
-                              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
                             ),
                             const SizedBox(height: 8),
                             const Text(
-                              'Ask about balances, add/edit/delete transactions, manage categories, or track pending returns in this chat.',
+                              'Ask me anytime about your balances, adding or editing transactions, categories, or pending returns.',
                               textAlign: TextAlign.center,
-                              style: TextStyle(fontSize: 13, color: AppColors.textSecondary, height: 1.4),
+                              style: TextStyle(fontSize: 13, color: AppColors.textSecondary, height: 1.45),
                             ),
                             const SizedBox(height: 18),
                             Wrap(
@@ -373,7 +377,7 @@ class _ConfirmationChatScreenState extends ConsumerState<ConfirmationChatScreen>
                                 ),
                                 decoration: BoxDecoration(
                                   color: isUser ? AppColors.primary : AppColors.surface,
-                                  borderRadius: BorderRadius.circular(14),
+                                  borderRadius: BorderRadius.circular(20),
                                   border: isUser ? null : Border.all(color: AppColors.border),
                                 ),
                                 child: Text(

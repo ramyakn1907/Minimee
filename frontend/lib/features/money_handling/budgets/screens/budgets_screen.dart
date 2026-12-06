@@ -100,7 +100,7 @@ class _BudgetsScreenState extends ConsumerState<BudgetsScreen> {
     }
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF5F3FF),
+      backgroundColor: const Color(0xFFFAF7F2),
       appBar: AppBar(
         title: const Text('Budgets & Limits'),
         actions: [

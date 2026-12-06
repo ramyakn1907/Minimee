@@ -67,7 +67,7 @@ class _PendingClarificationsScreenState extends ConsumerState<PendingClarificati
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF5F3FF),
+      backgroundColor: const Color(0xFFFAF7F2),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : RefreshIndicator(

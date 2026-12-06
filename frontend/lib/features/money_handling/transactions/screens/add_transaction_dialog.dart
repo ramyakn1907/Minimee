@@ -332,8 +332,8 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
     }
   }
 
-  static const _bgLavender = Color(0xFFF5F3FF);
-  static const _cardBorder = Color(0xFFECE8FA);
+  static const _bgLavender = Color(0xFFFAF7F2);
+  static const _cardBorder = Color(0xFFEBE3DA);
 
   @override
   Widget build(BuildContext context) {
@@ -462,7 +462,7 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
                                             decoration: BoxDecoration(
                                               color: const Color(0xFFF0EDFF),
                                               shape: BoxShape.circle,
-                                              border: Border.all(color: const Color(0xFFDDD6FE)),
+                                              border: Border.all(color: const Color(0xFFF5E9EA)),
                                             ),
                                             child: const Icon(Icons.add, size: 18, color: Color(0xFF9F7376)),
                                           ),
@@ -564,7 +564,7 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
                                             child: Container(
                                               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                                               decoration: BoxDecoration(
-                                                color: sel ? const Color(0xFF9F7376) : const Color(0xFFFAF9FF),
+                                                color: sel ? const Color(0xFF9F7376) : const Color(0xFFF9EBE2),
                                                 borderRadius: BorderRadius.circular(10),
                                                 border: Border.all(color: sel ? const Color(0xFF9F7376) : _cardBorder),
                                               ),
@@ -707,7 +707,7 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
                         child: ElevatedButton.icon(
                           onPressed: _isSaving ? null : _handleSave,
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF7B6CF6),
+                            backgroundColor: const Color(0xFFBA8F92),
                             foregroundColor: Colors.white,
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(25)),
                             elevation: 3,
@@ -735,7 +735,7 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
       hintText: hintText,
       isDense: true,
       filled: true,
-      fillColor: const Color(0xFFFAF9FF),
+      fillColor: const Color(0xFFF9EBE2),
       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
@@ -747,7 +747,7 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: Color(0xFF7B6CF6), width: 1.4),
+        borderSide: const BorderSide(color: Color(0xFFBA8F92), width: 1.4),
       ),
     );
   }

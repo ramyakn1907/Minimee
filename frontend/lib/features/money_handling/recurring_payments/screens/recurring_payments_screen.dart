@@ -184,9 +184,9 @@ class _RecurringPaymentsScreenState extends ConsumerState<RecurringPaymentsScree
     final currentMonthLabel = DateFormat('MMM yyyy').format(DateTime.now());
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF5F3FF),
+      backgroundColor: const Color(0xFFFAF7F2),
       appBar: AppBar(
-        backgroundColor: const Color(0xFFF5F3FF),
+        backgroundColor: const Color(0xFFFAF7F2),
         elevation: 0,
         title: const Text('Recurring & EMIs', style: TextStyle(fontWeight: FontWeight.w800)),
         actions: [
@@ -240,7 +240,7 @@ class _RecurringPaymentsScreenState extends ConsumerState<RecurringPaymentsScree
                             border: Border.all(
                               color: paidThisMonth
                                   ? AppColors.income.withValues(alpha: 0.45)
-                                  : const Color(0xFFECE8FA),
+                                  : const Color(0xFFEBE3DA),
                             ),
                           ),
                           child: Column(

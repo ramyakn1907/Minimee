@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/theme/app_colors.dart';
 import '../../../shared/services/finance_api_service.dart';
 
 class TodoChatScreen extends ConsumerStatefulWidget {
@@ -31,12 +32,12 @@ class _TodoChatScreenState extends ConsumerState<TodoChatScreen> {
     _messages.add({
       'role': 'assistant',
       'content':
-          'Hi! I am your **Glow To-Do & Routine AI** ✨\n\n'
-          'I can help you:\n'
-          '• **Bulk upload**: Paste a big list of tasks — I will arrange them, show the list, and ask your confirmation before adding.\n'
-          '• **Copy routines**: e.g. *"Copy morning routine to tomorrow date also"*\n'
-          '• **Timers**: e.g. *"Set timer for Morning category at 7:00 AM"* or *"Set timer for Warm Water at 6:45 AM"*\n'
-          '• **CRUD**: Add, edit, delete, or mark routines and dated to-dos done!',
+          'Hi! I\'m Blue, your calm personal assistant.\n\n'
+          'I can help you organize your day:\n'
+          '• Bulk upload: Paste a list of tasks and I\'ll arrange them for your confirmation.\n'
+          '• Copy routines: e.g. "Copy my morning routine to tomorrow"\n'
+          '• Timers: e.g. "Set a timer for Morning at 7:00 AM"\n'
+          '• Quick edits: Add, update, complete, or remove any task anytime.',
     });
   }
 
@@ -202,8 +203,8 @@ class _TodoChatScreenState extends ConsumerState<TodoChatScreen> {
 
   @override
   Widget build(BuildContext context) {
-    const pinkAccent = Color(0xFFFF4D6D);
-    const purpleAccent = Color(0xFF8A2BE2);
+    const pinkAccent = AppColors.primary;
+    const purpleAccent = AppColors.primaryDark;
 
     return PopScope(
       canPop: false,
@@ -211,11 +212,11 @@ class _TodoChatScreenState extends ConsumerState<TodoChatScreen> {
         if (!didPop) Navigator.pop(context, _didMutate);
       },
       child: Scaffold(
-        backgroundColor: const Color(0xFFFAF6F5),
+        backgroundColor: AppColors.background,
         appBar: AppBar(
-          backgroundColor: Colors.white,
-          foregroundColor: const Color(0xFF2B2D42),
-          elevation: 0.5,
+          backgroundColor: AppColors.background,
+          foregroundColor: AppColors.textPrimary,
+          elevation: 0,
           leading: IconButton(
             icon: const Icon(Icons.arrow_back_rounded),
             onPressed: () => Navigator.pop(context, _didMutate),
@@ -223,8 +224,8 @@ class _TodoChatScreenState extends ConsumerState<TodoChatScreen> {
           title: const Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Glow To-Do AI Chat ✨', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
-              Text('Bulk Upload • Copy Routine • Timers • CRUD', style: TextStyle(fontSize: 11, color: Colors.grey)),
+              Text('Blue • To-Do Assistant', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+              Text('Routines • Timers • Bulk Tasks', style: TextStyle(fontSize: 11, color: AppColors.textSecondary)),
             ],
           ),
         ),
@@ -273,19 +274,16 @@ class _TodoChatScreenState extends ConsumerState<TodoChatScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                       constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.82),
                       decoration: BoxDecoration(
-                        gradient: isUser
-                            ? const LinearGradient(colors: [Color(0xFFFF4D6D), Color(0xFFFF758F)])
-                            : null,
-                        color: isUser ? null : Colors.white,
-                        borderRadius: BorderRadius.circular(18),
-                        border: isUser ? null : Border.all(color: const Color(0xFFF3DFD8)),
+                        color: isUser ? AppColors.primary : AppColors.surface,
+                        borderRadius: BorderRadius.circular(20),
+                        border: isUser ? null : Border.all(color: AppColors.border),
                       ),
                       child: Text(
                         msg['content'].toString(),
                         style: TextStyle(
                           fontSize: 13.5,
-                          height: 1.4,
-                          color: isUser ? Colors.white : const Color(0xFF2B2D42),
+                          height: 1.45,
+                          color: isUser ? Colors.white : AppColors.textPrimary,
                         ),
                       ),
                     ),
