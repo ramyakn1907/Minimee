@@ -606,3 +606,215 @@ class SpaceCardIllustration extends StatelessWidget {
     );
   }
 }
+
+/// Cute theme-matched cartoon buddy waving hello for the Personal Assistant chat.
+class WavingAssistantBuddyIcon extends StatefulWidget {
+  final double size;
+  final bool lightOnGradient;
+
+  const WavingAssistantBuddyIcon({
+    super.key,
+    this.size = 28,
+    this.lightOnGradient = false,
+  });
+
+  @override
+  State<WavingAssistantBuddyIcon> createState() =>
+      _WavingAssistantBuddyIconState();
+}
+
+class _WavingAssistantBuddyIconState extends State<WavingAssistantBuddyIcon>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2400),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _ctrl,
+      builder: (_, __) {
+        final wave = math.sin(_ctrl.value * 4 * math.pi) * 0.28;
+        final blink = _ctrl.value > 0.90 && _ctrl.value < 0.95;
+        return SizedBox(
+          width: widget.size,
+          height: widget.size,
+          child: CustomPaint(
+            painter: _WavingBuddyPainter(
+              waveAngle: wave,
+              isBlinking: blink,
+              lightOnGradient: widget.lightOnGradient,
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _WavingBuddyPainter extends CustomPainter {
+  final double waveAngle;
+  final bool isBlinking;
+  final bool lightOnGradient;
+
+  _WavingBuddyPainter({
+    required this.waveAngle,
+    required this.isBlinking,
+    required this.lightOnGradient,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+
+    final bodyColor =
+        lightOnGradient ? const Color(0xFFFFF8FA) : AppColors.primaryContainer;
+    final outlineColor =
+        lightOnGradient ? const Color(0xFF9D174D) : AppColors.primaryDark;
+    final cheekColor =
+        lightOnGradient ? const Color(0xFFF472B6) : AppColors.primary;
+    final faceCenter = Offset(w * 0.44, h * 0.56);
+    final r = w * 0.34;
+
+    // Cute rounded ears / puffs
+    final earPaint = Paint()..color = bodyColor;
+    final earBorder = Paint()
+      ..color = outlineColor.withValues(alpha: 0.35)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = math.max(1.0, w * 0.045);
+
+    for (final dx in [-0.72, 0.72]) {
+      final ec = Offset(faceCenter.dx + r * dx, faceCenter.dy - r * 0.72);
+      canvas.drawCircle(ec, r * 0.28, earPaint);
+      canvas.drawCircle(ec, r * 0.28, earBorder);
+    }
+
+    // Main round cartoon head
+    canvas.drawCircle(faceCenter, r, Paint()..color = bodyColor);
+    canvas.drawCircle(
+      faceCenter,
+      r,
+      Paint()
+        ..color = outlineColor.withValues(alpha: 0.4)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = math.max(1.1, w * 0.05),
+    );
+
+    // Eyes
+    final eyePaint = Paint()
+      ..color = AppColors.textPrimary
+      ..style = PaintingStyle.fill;
+    final eyeY = faceCenter.dy - r * 0.12;
+    final eyeOffsetX = r * 0.34;
+    if (isBlinking) {
+      final blinkPaint = Paint()
+        ..color = AppColors.textPrimary
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = math.max(1.2, w * 0.055)
+        ..strokeCap = StrokeCap.round;
+      for (final sign in [-1.0, 1.0]) {
+        final ex = faceCenter.dx + sign * eyeOffsetX;
+        canvas.drawLine(
+          Offset(ex - r * 0.13, eyeY),
+          Offset(ex + r * 0.13, eyeY),
+          blinkPaint,
+        );
+      }
+    } else {
+      final eyeR = math.max(1.3, r * 0.14);
+      for (final sign in [-1.0, 1.0]) {
+        final ec = Offset(faceCenter.dx + sign * eyeOffsetX, eyeY);
+        canvas.drawCircle(ec, eyeR, eyePaint);
+        canvas.drawCircle(
+          Offset(ec.dx - eyeR * 0.28, ec.dy - eyeR * 0.3),
+          eyeR * 0.36,
+          Paint()..color = Colors.white,
+        );
+      }
+    }
+
+    // Rosy cheeks
+    final cheekPaint = Paint()..color = cheekColor.withValues(alpha: 0.48);
+    canvas.drawOval(
+      Rect.fromCenter(
+        center: Offset(faceCenter.dx - r * 0.52, faceCenter.dy + r * 0.18),
+        width: r * 0.28,
+        height: r * 0.17,
+      ),
+      cheekPaint,
+    );
+    canvas.drawOval(
+      Rect.fromCenter(
+        center: Offset(faceCenter.dx + r * 0.52, faceCenter.dy + r * 0.18),
+        width: r * 0.28,
+        height: r * 0.17,
+      ),
+      cheekPaint,
+    );
+
+    // Happy smile
+    final smilePaint = Paint()
+      ..color = AppColors.textPrimary
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = math.max(1.2, w * 0.055)
+      ..strokeCap = StrokeCap.round;
+    canvas.drawArc(
+      Rect.fromCenter(
+        center: Offset(faceCenter.dx, faceCenter.dy + r * 0.18),
+        width: r * 0.42,
+        height: r * 0.32,
+      ),
+      0.2,
+      math.pi - 0.4,
+      false,
+      smilePaint,
+    );
+
+    // Waving cartoon hand saying "Hello!"
+    canvas.save();
+    final shoulder = Offset(faceCenter.dx + r * 0.88, faceCenter.dy + r * 0.25);
+    canvas.translate(shoulder.dx, shoulder.dy);
+    canvas.rotate(-0.45 + waveAngle);
+    final armPaint = Paint()
+      ..color = bodyColor
+      ..strokeWidth = math.max(2.2, w * 0.11)
+      ..strokeCap = StrokeCap.round;
+    final armOutline = Paint()
+      ..color = outlineColor.withValues(alpha: 0.45)
+      ..strokeWidth = math.max(2.6, w * 0.13)
+      ..strokeCap = StrokeCap.round;
+    final handTip = Offset(w * 0.08, -h * 0.26);
+    canvas.drawLine(Offset.zero, handTip, armOutline);
+    canvas.drawLine(Offset.zero, handTip, armPaint);
+    canvas.drawCircle(handTip, math.max(1.8, w * 0.08), Paint()..color = bodyColor);
+    canvas.drawCircle(
+      handTip,
+      math.max(1.8, w * 0.08),
+      Paint()
+        ..color = outlineColor.withValues(alpha: 0.45)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = math.max(0.9, w * 0.035),
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _WavingBuddyPainter oldDelegate) =>
+      oldDelegate.waveAngle != waveAngle ||
+      oldDelegate.isBlinking != isBlinking ||
+      oldDelegate.lightOnGradient != lightOnGradient;
+}

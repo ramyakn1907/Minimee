@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../../core/widgets/mindful_illustrations.dart';
 import '../../../shared/models/planner_models.dart';
 import '../../../shared/services/finance_api_service.dart';
 import '../widgets/planner_dialogs.dart';
@@ -533,11 +534,11 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
             borderRadius: BorderRadius.circular(28),
             onTap: _openTodoChat,
             child: const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 11),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 18),
+                  WavingAssistantBuddyIcon(size: 26, lightOnGradient: true),
                   SizedBox(width: 8),
                   Text(
                     'AI To-Do Chat',

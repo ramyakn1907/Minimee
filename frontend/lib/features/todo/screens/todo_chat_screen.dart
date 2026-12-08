@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../core/widgets/mindful_illustrations.dart';
 import '../../../shared/services/finance_api_service.dart';
 
 class TodoChatScreen extends ConsumerStatefulWidget {
@@ -266,11 +267,17 @@ class _TodoChatScreenState extends ConsumerState<TodoChatScreen> {
             icon: const Icon(Icons.arrow_back_rounded),
             onPressed: () => Navigator.pop(context, _didMutate),
           ),
-          title: const Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          title: const Row(
             children: [
-              Text('Blue • Personal Assistant', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
-              Text('Daily Briefings • Check-ins • Planner', style: TextStyle(fontSize: 11, color: AppColors.textSecondary)),
+              WavingAssistantBuddyIcon(size: 32),
+              SizedBox(width: 8),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Blue • Personal Assistant', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                  Text('Daily Briefings • Check-ins • Planner', style: TextStyle(fontSize: 11, color: AppColors.textSecondary)),
+                ],
+              ),
             ],
           ),
           actions: [
