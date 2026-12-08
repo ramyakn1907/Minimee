@@ -15,7 +15,15 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
   bool _isLoading = true;
   bool _isSaving = false;
   Map<String, dynamic>? _status;
+  String _selectedModel = 'openai/gpt-oss-20b';
   String? _testResult;
+
+  static const List<Map<String, String>> _groqModels = [
+    {'id': 'openai/gpt-oss-20b', 'label': 'openai/gpt-oss-20b (Fast • General Tasks)'},
+    {'id': 'openai/gpt-oss-120b', 'label': 'openai/gpt-oss-120b (Complex Reasoning • Agents)'},
+    {'id': 'qwen/qwen3.8-27b', 'label': 'qwen/qwen3.8-27b (Reasoning & Technical)'},
+    {'id': 'openai/gpt-oss-safeguard-20b', 'label': 'openai/gpt-oss-safeguard-20b (Safety)'},
+  ];
 
   @override
   void initState() {
@@ -29,6 +37,7 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
       final res = await ref.read(financeApiServiceProvider).getAiStatus();
       setState(() {
         _status = res;
+        _selectedModel = (res['model'] ?? 'openai/gpt-oss-20b').toString();
         _isLoading = false;
       });
     } catch (e) {
@@ -47,7 +56,7 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
 
     setState(() => _isSaving = true);
     try {
-      await ref.read(financeApiServiceProvider).configureGroqKey(key);
+      await ref.read(financeApiServiceProvider).configureGroqKey(key, model: _selectedModel);
       _keyController.clear();
       _loadStatus();
       if (!mounted) return;
@@ -150,7 +159,7 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
                             ),
                             Text(
                               isConfigured
-                                  ? 'Key: ${_status?['key_preview'] ?? "***"}'
+                                  ? 'Key: ${_status?['key_preview'] ?? "***"} • $_selectedModel'
                                   : 'Transactions are tracked deterministically without AI.',
                               style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
                             ),
@@ -167,6 +176,37 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
                   ),
                 ),
 
+                const SizedBox(height: 24),
+                const Text(
+                  'Select Groq AI Model',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  value: _groqModels.any((m) => m['id'] == _selectedModel)
+                      ? _selectedModel
+                      : _groqModels.first['id'],
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.memory_rounded),
+                    border: OutlineInputBorder(),
+                  ),
+                  items: _groqModels
+                      .map((m) => DropdownMenuItem<String>(
+                            value: m['id'],
+                            child: Text(m['label']!, overflow: TextOverflow.ellipsis),
+                          ))
+                      .toList(),
+                  onChanged: (val) async {
+                    if (val == null) return;
+                    setState(() => _selectedModel = val);
+                    await ref.read(financeApiServiceProvider).setGroqModel(val);
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('AI model switched to $val')),
+                    );
+                  },
+                ),
                 const SizedBox(height: 24),
                 const Text(
                   'Enter / Replace Groq API Key',

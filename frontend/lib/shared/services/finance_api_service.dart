@@ -2577,12 +2577,21 @@ class FinanceApiService {
     };
   }
 
-  Future<void> configureGroqKey(String apiKey, {String model = 'openai/gpt-oss-20b'}) async {
+  Future<void> setGroqModel(String model) async {
+    final clean = model.trim();
+    if (clean.isNotEmpty) {
+      await _db.updateSetting('groq_model', clean);
+    }
+  }
+
+  Future<void> configureGroqKey(String apiKey, {String? model}) async {
     final cleanKey = apiKey.trim();
+    final settings = await _db.getSettings();
+    final activeModel = (model ?? settings['groq_model'] ?? 'openai/gpt-oss-20b').toString();
     await _db.updateSetting('groq_api_key', cleanKey);
-    await _db.updateSetting('groq_model', model);
+    await _db.updateSetting('groq_model', activeModel);
     try {
-      final res = await _client.post(ApiConfig.aiTest, {'api_key': cleanKey, 'model': model});
+      final res = await _client.post(ApiConfig.aiTest, {'api_key': cleanKey, 'model': activeModel});
       if (res['success'] != true && res['error_message'] != null) {
         throw Exception(res['error_message']);
       }

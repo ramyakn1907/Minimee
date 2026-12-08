@@ -195,3 +195,41 @@ def test_agent_tools_narrow_filtration_operations():
     ], data)
     assert txn_res["search_transactions#1"]["total_matches"] == 1
     assert txn_res["search_transactions#1"]["total_expense"] == 500
+
+
+def test_groq_pacer_waits_and_retries_on_429(monkeypatch):
+    sleeps = []
+    attempts = []
+
+    class FakeChoice:
+        class message:
+            content = '{"reply": "All set!", "actions": []}'
+
+    class FakeResp:
+        class usage:
+            total_tokens = 120
+        choices = [FakeChoice()]
+
+    class FakeClient:
+        api_key = "gsk_test_pacer_key_1234"
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**kwargs):
+                    attempts.append(1)
+                    if len(attempts) == 1:
+                        raise RuntimeError("Error code: 429 - rate_limit_exceeded. Please try again in 2.5s.")
+                    return FakeResp()
+
+    monkeypatch.setattr("app.services.groq_service.time.sleep", lambda s: sleeps.append(s))
+    groq_service._usage_windows.clear()
+
+    comp = groq_service._create_json_completion(
+        client=FakeClient(),
+        model_name="openai/gpt-oss-20b",
+        messages=[{"role": "user", "content": "hi"}],
+        max_tokens=200,
+    )
+    assert len(attempts) == 2
+    assert len(sleeps) == 1 and sleeps[0] == 3.0
+    assert "All set!" in comp.choices[0].message.content

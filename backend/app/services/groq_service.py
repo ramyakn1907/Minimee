@@ -1,6 +1,9 @@
 import json
 import re
-from typing import Optional, Dict, Any, List
+import threading
+import time
+from collections import deque
+from typing import Optional, Dict, Any, List, Deque, Tuple
 from groq import Groq, AuthenticationError, APIError
 from app.config import settings
 from app.schemas.ai_schema import (
@@ -137,7 +140,14 @@ class GroqService:
     """
     Bring-Your-Own-Key (BYOK) Groq integration service.
     Only uses the user's personal key; never centrally stores or exposes it.
+    Includes a per-(key, model) sliding-window TPM/RPM pacer for Groq free-tier limits (8,000 TPM / 30 RPM).
     """
+
+    _TPM_BUDGET = 6800
+    _RPM_BUDGET = 24
+    _WINDOW_SECONDS = 60.0
+    _pace_lock = threading.Lock()
+    _usage_windows: Dict[Tuple[str, str], Deque[Tuple[float, int]]] = {}
 
     @staticmethod
     def _clean_json(raw: str) -> str:
@@ -208,6 +218,43 @@ class GroqService:
             return {"valid": False, "message": "Failed to connect to Groq with provided key."}
 
     @classmethod
+    def _pace_key(cls, client: Any, model_name: str) -> Tuple[str, str]:
+        raw_key = str(getattr(client, "api_key", None) or "default")
+        key_id = raw_key[-8:] if len(raw_key) > 8 else raw_key
+        return (key_id, model_name)
+
+    @classmethod
+    def _wait_for_budget(cls, client: Any, model_name: str, est_tokens: int) -> None:
+        pkey = cls._pace_key(client, model_name)
+        deadline = time.monotonic() + 25.0
+        while True:
+            wait_sec = 0.0
+            now = time.monotonic()
+            with cls._pace_lock:
+                dq = cls._usage_windows.setdefault(pkey, deque())
+                while dq and (now - dq[0][0]) >= cls._WINDOW_SECONDS:
+                    dq.popleft()
+                used_tokens = sum(t for _, t in dq)
+                used_reqs = len(dq)
+                if dq and (used_tokens + est_tokens > cls._TPM_BUDGET or used_reqs >= cls._RPM_BUDGET):
+                    wait_sec = max(0.2, cls._WINDOW_SECONDS - (now - dq[0][0]) + 0.25)
+            if wait_sec <= 0.0 or now >= deadline:
+                return
+            sleep_for = min(wait_sec, max(0.1, deadline - now))
+            logger.info("Pacing Groq %s request: waiting %.2fs (window=%d tokens, %d reqs)", model_name, sleep_for, used_tokens, used_reqs)
+            time.sleep(sleep_for)
+
+    @classmethod
+    def _record_usage(cls, client: Any, model_name: str, tokens: int) -> None:
+        pkey = cls._pace_key(client, model_name)
+        now = time.monotonic()
+        with cls._pace_lock:
+            dq = cls._usage_windows.setdefault(pkey, deque())
+            while dq and (now - dq[0][0]) >= cls._WINDOW_SECONDS:
+                dq.popleft()
+            dq.append((now, max(1, tokens)))
+
+    @classmethod
     def _create_json_completion(
         cls,
         client: Groq,
@@ -217,24 +264,41 @@ class GroqService:
         max_tokens: int = 2048,
         retry_plain: bool = True,
     ):
-        """Call Groq chat completions with JSON mode and optional fallback if json_validate_failed occurs."""
+        """Call Groq chat completions with TPM/RPM pacing, 429 wait-and-retry, and optional JSON fallback."""
+        est_tokens = sum(len(str(m.get("content") or "")) for m in messages) // 4 + min(max_tokens, 400)
+        cls._wait_for_budget(client, model_name, est_tokens)
+
+        def _invoke(use_json_format: bool):
+            kwargs: Dict[str, Any] = {
+                "model": model_name,
+                "messages": messages,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            }
+            if use_json_format:
+                kwargs["response_format"] = {"type": "json_object"}
+            comp = client.chat.completions.create(**kwargs)
+            usage = getattr(comp, "usage", None)
+            actual = getattr(usage, "total_tokens", None) if usage else None
+            cls._record_usage(client, model_name, int(actual) if actual else est_tokens)
+            return comp
+
         try:
-            return client.chat.completions.create(
-                model=model_name,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                response_format={"type": "json_object"},
-            )
+            return _invoke(True)
         except Exception as first_err:
-            if retry_plain and ("json_validate_failed" in str(first_err) or "response_format" in str(first_err)):
-                logger.warning("Retrying Groq completion without response_format: %s", str(first_err))
-                return client.chat.completions.create(
-                    model=model_name,
-                    messages=messages,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                )
+            err_str = str(first_err)
+            if cls._is_rate_limit_error(first_err):
+                wait_m = re.search(r'try again in\s+([\d.]+)s', err_str, re.IGNORECASE)
+                if wait_m:
+                    wait_s = min(float(wait_m.group(1)) + 0.5, 22.0)
+                    logger.warning("Groq 429 rate limit hit; waiting %.2fs before retrying once.", wait_s)
+                    cls._record_usage(client, model_name, cls._TPM_BUDGET)
+                    time.sleep(wait_s)
+                    return _invoke(True)
+                raise
+            if retry_plain and ("json_validate_failed" in err_str or "response_format" in err_str):
+                logger.warning("Retrying Groq completion without response_format: %s", err_str)
+                return _invoke(False)
             raise
 
     @classmethod
@@ -273,7 +337,7 @@ class GroqService:
                 model_name=model_name,
                 messages=messages,
                 temperature=0.1,
-                max_tokens=2048,
+                max_tokens=512,
             )
             raw_response = completion.choices[0].message.content
             if not raw_response:
@@ -339,7 +403,7 @@ class GroqService:
                     {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
                 ],
                 temperature=0.1,
-                max_tokens=2048,
+                max_tokens=512,
             )
             raw_response = completion.choices[0].message.content
             if not raw_response:
