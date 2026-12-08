@@ -215,8 +215,9 @@ class GroqService:
         messages: List[Dict[str, Any]],
         temperature: float = 0.1,
         max_tokens: int = 2048,
+        retry_plain: bool = True,
     ):
-        """Call Groq chat completions with JSON mode and fallback if json_validate_failed occurs."""
+        """Call Groq chat completions with JSON mode and optional fallback if json_validate_failed occurs."""
         try:
             return client.chat.completions.create(
                 model=model_name,
@@ -226,7 +227,7 @@ class GroqService:
                 response_format={"type": "json_object"},
             )
         except Exception as first_err:
-            if "json_validate_failed" in str(first_err) or "response_format" in str(first_err):
+            if retry_plain and ("json_validate_failed" in str(first_err) or "response_format" in str(first_err)):
                 logger.warning("Retrying Groq completion without response_format: %s", str(first_err))
                 return client.chat.completions.create(
                     model=model_name,
@@ -379,11 +380,13 @@ class GroqService:
             {
                 "role": "system",
                 "content": (
-                    "You are a data-retrieval planner. Pick the MINIMUM tools and NARROWEST filters "
+                    "You are ONLY the data-retrieval step before the main assistant (which performs all creates, "
+                    "updates, reschedules, and replies). Pick the MINIMUM tools and NARROWEST filters "
                     "(date, section_id, status, query, has_timer, tag, limit) so only required rows are fetched. "
+                    "Return {\"tool_calls\":[]} if creating a new item or no lookup is needed. "
                     f"Today is {today_label}.\n{specs}\n"
-                    "Rules: put concrete filters in args; resolve relative dates (today, tomorrow, last week) "
-                    "to YYYY-MM-DD; if changing/deleting/rescheduling a task, retrieve matching rows first. "
+                    "Rules: resolve relative dates (today, tomorrow, last week) to YYYY-MM-DD; "
+                    "if changing/deleting/rescheduling an existing task, retrieve matching rows first. "
                     "Respond with ONLY JSON."
                 ),
             },
@@ -395,7 +398,8 @@ class GroqService:
         router_msgs.append({"role": "user", "content": message})
         try:
             completion = cls._create_json_completion(
-                client=client, model_name=model_name, messages=router_msgs, temperature=0.0, max_tokens=300
+                client=client, model_name=model_name, messages=router_msgs,
+                temperature=0.0, max_tokens=300, retry_plain=False,
             )
             raw = completion.choices[0].message.content
             if not raw:
@@ -931,6 +935,7 @@ class GroqService:
         )
 
     TODO_CHAT_SYSTEM_PROMPT = """You are Blue, the user's warm, smart personal assistant inside Minimee (like ChatGPT: natural, conversational, encouraging, and proactive).
+You HAVE full ability to create, update, complete, reschedule, and delete tasks, routines, sections, timers, water, and follow-ups by returning `actions` in your JSON response. NEVER say you cannot create or modify tasks.
 
 HOW YOU TALK:
 - Sound like a real, thoughtful personal assistant — never robotic. Keep replies natural and concise (2-4 sentences, or short clean bullets when listing tasks/summaries). Match the user's language (English or Hinglish).
@@ -1029,7 +1034,10 @@ Actions:
                 )
                 raw = completion.choices[0].message.content
                 if raw:
-                    parsed = json.loads(cls._clean_json(raw))
+                    try:
+                        parsed = json.loads(cls._clean_json(raw))
+                    except Exception:
+                        return ChatMessageResponse(reply=raw.strip(), actions=[], used_llm=True)
                     actions = [
                         ChatAction(
                             action_type=a.get("action_type", ""),
@@ -1050,11 +1058,12 @@ Actions:
                     rb = cls._rule_based_todo_chat(message, context)
                     if rb.actions:
                         return rb
+                    wait_m = re.search(r'try again in\s+([\d.]+s)', str(exc), re.IGNORECASE)
+                    wait_hint = f" ({wait_m.group(1)})" if wait_m else " (~15-30s)"
                     return ChatMessageResponse(
                         reply=(
-                            "I hit the free AI model's rate limit for a moment. "
-                            "Please wait ~15-30 seconds and ask again — or give me a quick command "
-                            "(like adding, rescheduling, or setting a check-in time) and I'll handle it right away!"
+                            f"I hit the free AI model's rate limit for a moment — please wait{wait_hint} and ask again, "
+                            "or give me a quick task command (add, reschedule, timer, check-in) and I'll handle it right away!"
                         ),
                         actions=[],
                         used_llm=False,
