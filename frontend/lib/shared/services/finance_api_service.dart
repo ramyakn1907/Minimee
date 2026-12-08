@@ -682,8 +682,26 @@ class FinanceApiService {
         if (rIdx >= 0) {
           final cur = routines[rIdx];
           final sec = p['sectionId'] != null ? resolveSection(p['sectionId'].toString()) : null;
+          final newTitle = p['category']?.toString() ?? cur.category;
+          final days = (p['activeDays'] as List?)?.map((e) => e.toString().toLowerCase()).toSet();
+          final newSched = Map<String, RoutineDaySchedule>.from(cur.schedule);
+          for (final d in plannerDaysList) {
+            final dId = d['id']!;
+            final old = cur.schedule[dId];
+            final isAct = (days == null || days.isEmpty)
+                ? !(old?.isOff ?? false)
+                : days.contains(dId);
+            final keepText = old != null && !old.isOff && old.text != cur.category;
+            newSched[dId] = RoutineDaySchedule(
+              text: isAct ? (keepText ? old.text : newTitle) : '❌ Rest Day',
+              status: isAct ? 'active' : 'off',
+              videoId: old?.videoId,
+              note: old?.note,
+            );
+          }
           routines[rIdx] = cur.copyWith(
-            category: p['category']?.toString() ?? cur.category,
+            schedule: newSched,
+            category: newTitle,
             icon: p['icon']?.toString() ?? cur.icon,
             sectionId: sec?.id ?? cur.sectionId,
             sectionName: sec?.name ?? cur.sectionName,

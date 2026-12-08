@@ -9,6 +9,9 @@ import '../../shared/models/bank_account_model.dart';
 /// All Minimee personal data stays local by default and can be backed up / restored
 /// via Google Drive whenever the user chooses.
 class LocalDbService {
+  /// Called after planner data changes so phone reminders can be rescheduled.
+  static void Function()? onPlannerChanged;
+
   static const _kProfileKey = 'minimee_profile_v1';
   static const _kTodosKey = 'minimee_todos_v1';
   static const _kTransactionsKey = 'minimee_transactions_v1';
@@ -162,6 +165,7 @@ class LocalDbService {
       _kPlannerSectionsKey,
       jsonEncode(sections.map((e) => e.toJson()).toList()),
     );
+    onPlannerChanged?.call();
   }
 
   Future<List<RoutineTask>> getPlannerRoutines() async {
@@ -184,6 +188,7 @@ class LocalDbService {
       _kPlannerRoutinesKey,
       jsonEncode(routines.map((e) => e.toJson()).toList()),
     );
+    onPlannerChanged?.call();
   }
 
   Future<List<DatedTodoItem>> getPlannerDatedTodos() async {
@@ -206,6 +211,7 @@ class LocalDbService {
       _kPlannerDatedTodosKey,
       jsonEncode(items.map((e) => e.toJson()).toList()),
     );
+    onPlannerChanged?.call();
   }
 
   /// Loads daily completion and water logs, pruning entries older than 31 days.
@@ -242,6 +248,7 @@ class LocalDbService {
   Future<void> savePlannerLogs(Map<String, dynamic> logs) async {
     final prefs = await _prefs;
     await prefs.setString(_kPlannerLogsKey, jsonEncode(logs));
+    onPlannerChanged?.call();
   }
 
   Future<bool> getPlannerDarkMode() async {
@@ -463,6 +470,7 @@ class LocalDbService {
   Future<void> saveAssistantState(Map<String, dynamic> state) async {
     final prefs = await _prefs;
     await prefs.setString(_kAssistantStateKey, jsonEncode(state));
+    onPlannerChanged?.call();
   }
 
   Future<void> updateAssistantState(Map<String, dynamic> updates) async {
@@ -930,5 +938,7 @@ class LocalDbService {
     await prefs.remove(_kPlannerDatedTodosKey);
     await prefs.remove(_kPlannerLogsKey);
     await prefs.remove(_kPlannerDarkModeKey);
+    await prefs.remove(_kAssistantStateKey);
+    onPlannerChanged?.call();
   }
 }

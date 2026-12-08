@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     # Groq defaults
     GROQ_API_KEY: str = ""
     DEFAULT_GROQ_MODEL: str = "openai/gpt-oss-20b"
+    FALLBACK_GROQ_MODEL: str = "openai/gpt-oss-120b"  # used when the chosen model is rate limited
 
     # MongoDB (optional - used to track logged-in users)
     MONGODB_URI: str = ""

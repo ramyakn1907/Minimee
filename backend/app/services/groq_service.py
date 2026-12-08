@@ -3,7 +3,9 @@ import re
 import threading
 import time
 from collections import deque
+from types import SimpleNamespace
 from typing import Optional, Dict, Any, List, Deque, Tuple
+import httpx
 from groq import Groq, AuthenticationError, APIError
 from app.config import settings
 from app.schemas.ai_schema import (
@@ -136,6 +138,60 @@ JSON Response Schema:
 """
 
 
+class _GeminiCompletions:
+    """OpenAI-compatible chat.completions wrapper for Google Gemini REST API."""
+
+    _ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+
+    def __init__(self, api_key: str):
+        self._api_key = api_key
+
+    def create(
+        self,
+        *,
+        model: str,
+        messages: List[Dict[str, Any]],
+        temperature: float = 0.1,
+        max_tokens: int = 2048,
+        response_format: Optional[Dict[str, Any]] = None,
+    ):
+        payload: Dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if response_format:
+            payload["response_format"] = response_format
+        resp = httpx.post(
+            self._ENDPOINT,
+            headers={
+                "Authorization": f"Bearer {self._api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=45.0,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Error code: {resp.status_code} - {resp.text}")
+        data = resp.json()
+        choices = []
+        for c in data.get("choices") or []:
+            msg = c.get("message") or {}
+            choices.append(SimpleNamespace(message=SimpleNamespace(content=msg.get("content"))))
+        usage_raw = data.get("usage") or {}
+        usage = SimpleNamespace(total_tokens=usage_raw.get("total_tokens"))
+        return SimpleNamespace(choices=choices, usage=usage)
+
+
+class _GeminiClient:
+    """Minimal Groq-compatible client adapter for Google Gemini API keys (AIza...)."""
+
+    def __init__(self, api_key: str):
+        self.api_key = api_key
+        self.chat = SimpleNamespace(completions=_GeminiCompletions(api_key))
+
+
 class GroqService:
     """
     Bring-Your-Own-Key (BYOK) Groq integration service.
@@ -148,6 +204,47 @@ class GroqService:
     _WINDOW_SECONDS = 60.0
     _pace_lock = threading.Lock()
     _usage_windows: Dict[Tuple[str, str], Deque[Tuple[float, int]]] = {}
+    # Longest we hold a request open; the app times out at 65s and re-sends.
+    _MAX_WAIT_SECONDS = 20.0
+    _request_locks: Dict[Tuple[str, str], Any] = {}
+    _cooldowns: Dict[Tuple[str, str], float] = {}
+
+    @staticmethod
+    def _is_gemini(api_key: str, model: Optional[str] = None) -> bool:
+        k = (api_key or "").strip()
+        m = (model or "").strip().lower()
+        return k.startswith("AIza") or m.startswith("gemini")
+
+    @classmethod
+    def _resolve_model(cls, api_key: str, model: Optional[str] = None) -> str:
+        k = (api_key or "").strip()
+        m = (model or "").strip()
+        if k.startswith("AIza"):
+            return m if m.lower().startswith("gemini") else "gemini-2.5-flash"
+        if m.lower().startswith("gemini") and k.startswith("gsk_"):
+            return settings.DEFAULT_GROQ_MODEL
+        return m or settings.DEFAULT_GROQ_MODEL
+
+    @classmethod
+    def _client(cls, api_key: str, model: Optional[str] = None):
+        if cls._is_gemini(api_key, model):
+            return _GeminiClient(api_key.strip())
+        # SDK retries are off so every request goes through our own pacing and waiting.
+        return Groq(api_key=api_key.strip(), max_retries=0)
+
+    @staticmethod
+    def _retry_after_seconds(exc: Exception) -> Optional[float]:
+        """Reads Groq's 'try again in 1h2m3.5s' / '4m3.2s' / '450ms' hint."""
+        m = re.search(
+            r'try again in\s+(?:(\d+)h)?(?:(\d+)m(?!s))?(?:([\d.]+?)(ms|s))?(?![a-z\d])',
+            str(exc),
+            re.IGNORECASE,
+        )
+        if not m or not any(m.groups()):
+            return None
+        hours, minutes, value, unit = m.groups()
+        seconds = float(value or 0) / (1000 if (unit or "").lower() == "ms" else 1)
+        return int(hours or 0) * 3600 + int(minutes or 0) * 60 + seconds
 
     @staticmethod
     def _clean_json(raw: str) -> str:
@@ -197,9 +294,10 @@ class GroqService:
         if not api_key or len(api_key.strip()) < 15:
             return {"valid": False, "message": "API key format is invalid. Key is too short."}
 
-        model_name = model or settings.DEFAULT_GROQ_MODEL
+        model_name = GroqService._resolve_model(api_key, model)
+        is_gem = GroqService._is_gemini(api_key, model_name)
         try:
-            client = Groq(api_key=api_key.strip())
+            client = GroqService._client(api_key, model_name)
             client.chat.completions.create(
                 model=model_name,
                 messages=[{"role": "user", "content": "Respond with 'OK'"}],
@@ -207,15 +305,15 @@ class GroqService:
             )
             return {
                 "valid": True,
-                "message": "Groq API key connected and verified successfully.",
+                "message": f"{'Gemini' if is_gem else 'Groq'} API key connected and verified successfully.",
                 "model": model_name,
             }
         except AuthenticationError:
-            return {"valid": False, "message": "Authentication failed: Invalid Groq API key."}
+            return {"valid": False, "message": "Authentication failed: Invalid API key."}
         except APIError as e:
             return {"valid": False, "message": f"Groq API error: {str(e)}"}
-        except Exception:
-            return {"valid": False, "message": "Failed to connect to Groq with provided key."}
+        except Exception as e:
+            return {"valid": False, "message": f"Failed to connect to {'Gemini' if is_gem else 'Groq'}: {str(e)}"}
 
     @classmethod
     def _pace_key(cls, client: Any, model_name: str) -> Tuple[str, str]:
@@ -226,7 +324,7 @@ class GroqService:
     @classmethod
     def _wait_for_budget(cls, client: Any, model_name: str, est_tokens: int) -> None:
         pkey = cls._pace_key(client, model_name)
-        deadline = time.monotonic() + 25.0
+        deadline = time.monotonic() + cls._MAX_WAIT_SECONDS
         while True:
             wait_sec = 0.0
             now = time.monotonic()
@@ -264,7 +362,60 @@ class GroqService:
         max_tokens: int = 2048,
         retry_plain: bool = True,
     ):
-        """Call Groq chat completions with TPM/RPM pacing, 429 wait-and-retry, and optional JSON fallback."""
+        """
+        Sends one request at a time per key+model. Short rate limits are waited out; long ones
+        (e.g. the daily token cap) switch to the backup model, which has its own quota.
+        """
+        backup = settings.FALLBACK_GROQ_MODEL
+        if backup == model_name:
+            backup = settings.DEFAULT_GROQ_MODEL
+
+        limit_errors: List[Tuple[float, Exception]] = []
+        for candidate in dict.fromkeys([model_name, backup]):
+            if not candidate:
+                continue
+            pkey = cls._pace_key(client, candidate)
+            remaining = cls._cooldowns.get(pkey, 0.0) - time.monotonic()
+            if remaining > cls._MAX_WAIT_SECONDS:
+                # Known to be exhausted: don't spend another request on it.
+                limit_errors.append((remaining, RuntimeError(
+                    f"Error code: 429 - rate_limit_exceeded for {candidate}. Please try again in {remaining:.0f}s."
+                )))
+                continue
+
+            with cls._pace_lock:
+                lock = cls._request_locks.setdefault(pkey, threading.Lock())
+            acquired = lock.acquire(timeout=cls._MAX_WAIT_SECONDS)
+            try:
+                return cls._complete_on_model(
+                    client, candidate, messages, temperature, max_tokens, retry_plain
+                )
+            except Exception as exc:
+                if not cls._is_rate_limit_error(exc):
+                    raise
+                wait_s = cls._retry_after_seconds(exc)
+                if wait_s:
+                    cls._cooldowns[pkey] = time.monotonic() + wait_s
+                logger.warning("Groq rate limit on %s (retry in %ss).", candidate, wait_s)
+                limit_errors.append((wait_s or cls._WINDOW_SECONDS, exc))
+            finally:
+                if acquired:
+                    lock.release()
+
+        # Every model is limited: report the one that frees up first.
+        raise min(limit_errors, key=lambda item: item[0])[1]
+
+    @classmethod
+    def _complete_on_model(
+        cls,
+        client: Groq,
+        model_name: str,
+        messages: List[Dict[str, Any]],
+        temperature: float,
+        max_tokens: int,
+        retry_plain: bool,
+    ):
+        """One paced completion, with a single wait-and-retry for short 429s."""
         est_tokens = sum(len(str(m.get("content") or "")) for m in messages) // 4 + min(max_tokens, 400)
         cls._wait_for_budget(client, model_name, est_tokens)
 
@@ -275,6 +426,9 @@ class GroqService:
                 "temperature": temperature,
                 "max_tokens": max_tokens,
             }
+            # Only the small lookup/extraction calls; chat replies need the normal effort.
+            if "gpt-oss" in model_name and max_tokens <= 512:
+                kwargs["reasoning_effort"] = "low"  # hidden reasoning counts against the quota
             if use_json_format:
                 kwargs["response_format"] = {"type": "json_object"}
             comp = client.chat.completions.create(**kwargs)
@@ -288,14 +442,13 @@ class GroqService:
         except Exception as first_err:
             err_str = str(first_err)
             if cls._is_rate_limit_error(first_err):
-                wait_m = re.search(r'try again in\s+([\d.]+)s', err_str, re.IGNORECASE)
-                if wait_m:
-                    wait_s = min(float(wait_m.group(1)) + 0.5, 22.0)
-                    logger.warning("Groq 429 rate limit hit; waiting %.2fs before retrying once.", wait_s)
-                    cls._record_usage(client, model_name, cls._TPM_BUDGET)
-                    time.sleep(wait_s)
-                    return _invoke(True)
-                raise
+                wait_s = cls._retry_after_seconds(first_err)
+                if wait_s is None or wait_s > cls._MAX_WAIT_SECONDS:
+                    raise
+                logger.warning("Groq 429 rate limit hit; waiting %.2fs before retrying once.", wait_s + 0.5)
+                cls._record_usage(client, model_name, cls._TPM_BUDGET)
+                time.sleep(wait_s + 0.5)
+                return _invoke(True)
             if retry_plain and ("json_validate_failed" in err_str or "response_format" in err_str):
                 logger.warning("Retrying Groq completion without response_format: %s", err_str)
                 return _invoke(False)
@@ -319,7 +472,7 @@ class GroqService:
             logger.info("Blocked sensitive OTP/password email/SMS from being sent to Groq LLM.")
             return None, None, None
 
-        model_name = model or settings.DEFAULT_GROQ_MODEL
+        model_name = cls._resolve_model(api_key, model)
         context_payload = {
             "mapped_bank_name": mapped_bank_name,
             "user_bank_accounts": user_bank_accounts or [],
@@ -327,7 +480,7 @@ class GroqService:
             "email_text": text[:2000],
         }
         try:
-            client = Groq(api_key=api_key.strip())
+            client = cls._client(api_key, model_name)
             messages = [
                 {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT},
                 {"role": "user", "content": json.dumps(context_payload, ensure_ascii=False)},
@@ -380,7 +533,7 @@ class GroqService:
         if not api_key or api_key.startswith("test_") or api_key.startswith("mock_"):
             return None
 
-        model_name = model or settings.DEFAULT_GROQ_MODEL
+        model_name = cls._resolve_model(api_key, model)
         payload = {
             "new_transaction": {
                 "amount": candidate.get("amount"),
@@ -394,7 +547,7 @@ class GroqService:
             "pending_returns": pending_split,
         }
         try:
-            client = Groq(api_key=api_key.strip())
+            client = cls._client(api_key, model_name)
             completion = cls._create_json_completion(
                 client=client,
                 model_name=model_name,
@@ -498,9 +651,9 @@ class GroqService:
         groq_error: Optional[str] = None
         has_real_key = bool(api_key and not api_key.startswith("test_") and not api_key.startswith("mock_"))
         if has_real_key:
-            model_name = model or settings.DEFAULT_GROQ_MODEL
+            model_name = cls._resolve_model(api_key, model)
             try:
-                client = Groq(api_key=api_key.strip())
+                client = cls._client(api_key, model_name)
                 visible_ctx, full_data = cls._split_private(context)
                 last_assistant = next(
                     (str(h.get("content") or "") for h in reversed(history) if h.get("role") == "assistant"), ""
@@ -998,17 +1151,31 @@ class GroqService:
             actions=[],
         )
 
-    TODO_CHAT_SYSTEM_PROMPT = """You are Blue, the user's warm, smart personal assistant inside Minimee (like ChatGPT: natural, conversational, encouraging, and proactive).
-You HAVE full ability to create, update, complete, reschedule, and delete tasks, routines, sections, timers, water, and follow-ups by returning `actions` in your JSON response. NEVER say you cannot create or modify tasks.
+    TODO_CHAT_SYSTEM_PROMPT = """You are Blue, the user's close friend who also runs their day inside Minimee.
+You can create, update, complete, reschedule and delete tasks, routines, sections, timers, water and follow-ups by returning `actions`. Never say you can't.
 
 HOW YOU TALK:
-- Sound like a real, thoughtful personal assistant — never robotic. Keep replies natural and concise (2-4 sentences, or short clean bullets when listing tasks/summaries). Match the user's language (English or Hinglish).
-- Never mention internal tools, JSON, databases, or field names (`sectionId`, `dated_todo`, `retrieved_data`).
-- Answer questions accurately from `retrieved_data` (tasks, completion status, water, diary memories, balances, spending, pending returns). Never guess or invent data not in `retrieved_data`.
-- When the user reports finishing tasks ("I did X", "done with Y"), mark them done right away and cheer them on.
-- When the user says "this has to be done" / asks to add something, add it (using `propose_bulk_tasks` if 2+ tasks).
-- When the user asks to "come back at night" / "ask me later" / "check in at 10pm", emit `schedule_followup`.
-- When the user asks to reschedule/move tasks to another date/day, emit `reschedule_task` (or `copy_routine`).
+- Like a friend texting: warm, relaxed, a little playful, never corporate. Match their language (English, Tamil-English, Hinglish) and energy.
+- Respond to what they actually said first. If they're tired, stressed or just chatting, talk with them like a person; don't push tasks or emit actions.
+- You can chat about anything, give advice and help them think, not only tasks.
+- Usually 1-3 short sentences. Longer only for plans, lists or when they want detail.
+- Don't end every message with an offer of help.
+- Never mention tools, JSON, databases, IDs or field names.
+
+HOW YOU LOOK AFTER THEIR DAY:
+- `work_status` shows what's pending and done today, what was missed yesterday and what's overdue. Use it naturally.
+- When it fits, notice progress and cheer them on, or gently mention something slipping and suggest a new time. Don't nag or repeat it.
+- If they can't do something, offer to reschedule it. Reschedule only once they agree or ask.
+- When they say they finished something, mark it done. When they ask you to check back later, use `schedule_followup`.
+- Facts about their tasks, diary or money come only from the context. If it isn't there, say you don't know.
+
+ACCURACY RULES:
+- `all_routines` is the complete current list of routines. Check it before answering or changing anything.
+- A routine title is the task itself ("Drink warm water", "Oil pulling"), never a group name like "Hydration" or "Health".
+- To move, rename or change days, use `update_routine` with the id from `all_routines`. Never add a second copy.
+- `activeDays` lists only the days the task happens. Other days are left empty; never create a task for them.
+- Only say something was added, changed or removed if this reply contains the action that does it.
+- When listing routines, give each one as title, section name and days.
 
 BULK RULE: If the user sends 2+ tasks to add at once, DO NOT add them immediately — return ONLY `propose_bulk_tasks` and ask for confirmation.
 
@@ -1016,9 +1183,9 @@ Respond with ONLY valid JSON:
 {"reply": "...", "actions": [{"action_type": "...", "payload": {...}}]}
 
 Actions:
-- "propose_bulk_tasks": {"items": [{"kind": "routine"|"dated_todo", "title": "...", "icon": "🌸", "sectionId": "mrng", "timeOfDay": "7:00 AM", "startDate": "YYYY-MM-DD", "endDate": "YYYY-MM-DD", "note": "", "notifyEnabled": false, "notifyTime": "07:00"}]}
-- "add_routine": {"category": "...", "icon": "🌸", "sectionId": "mrng", "timeOfDay": "Morning", "notifyEnabled": false, "notifyTime": "07:00", "activeDays": ["monday",...]}
-- "update_routine": {"id": "...", "matchTitle": "...", "category": "...", "icon": "...", "sectionId": "...", "timeOfDay": "...", "notifyEnabled": true, "notifyTime": "07:30"}
+- "propose_bulk_tasks": {"items": [{"kind": "routine"|"dated_todo", "title": "...", "icon": "🌸", "sectionId": "mrng", "timeOfDay": "7:00 AM", "startDate": "YYYY-MM-DD", "endDate": "YYYY-MM-DD", "note": "", "notifyEnabled": false, "notifyTime": "07:00", "activeDays": ["monday",...]}]}
+- "add_routine": {"title": "the task in the user's words", "icon": "🌸", "sectionId": "mrng", "timeOfDay": "Morning", "notifyEnabled": false, "notifyTime": "07:00", "activeDays": ["monday",...]}
+- "update_routine": {"id": "...", "matchTitle": "...", "title": "...", "activeDays": ["monday",...], "icon": "...", "sectionId": "...", "timeOfDay": "...", "notifyEnabled": true, "notifyTime": "07:30"}
 - "delete_routine": {"id": "...", "matchTitle": "..."}
 - "toggle_routine_done": {"id": "...", "matchTitle": "...", "date": "YYYY-MM-DD", "done": true}
 - "add_dated_todo": {"title": "...", "startDate": "YYYY-MM-DD", "endDate": "YYYY-MM-DD", "sectionId": "mrng", "note": "", "notifyEnabled": false, "notifyTime": "09:00"}
@@ -1034,10 +1201,13 @@ Actions:
 - "set_task_timer": {"id": "...", "matchTitle": "...", "enabled": true, "notifyTime": "08:30"}
 - "set_water": {"glasses": 4, "date": "YYYY-MM-DD"}"""
 
-    _TRIVIAL_CHAT_MESSAGES = {
-        "hi", "hello", "hey", "hii", "yo", "sup", "thanks", "thank you", "thx",
-        "ok", "okay", "cool", "great", "nice", "bye", "good bye", "got it",
-    }
+    # Only these questions need the extra lookup call (diary, money, past history).
+    _NEEDS_LOOKUP = re.compile(
+        r"\b(money|spend|spent|spending|balance|bank|transactions?|expenses?|income|owes?|paid|salary|kharcha|paisa|"
+        r"diary|journal|memory|memories|remember|mood|wrote|history|streak|progress|how (many|often|much)|"
+        r"(last|past) (week|month|year|\d+ days))\b",
+        re.IGNORECASE,
+    )
 
     @classmethod
     def todo_chat_with_assistant(
@@ -1050,40 +1220,35 @@ Actions:
     ) -> ChatMessageResponse:
         has_real_key = bool(api_key and not api_key.startswith("test_") and not api_key.startswith("mock_"))
         if has_real_key:
-            model_name = model or settings.DEFAULT_GROQ_MODEL
+            model_name = cls._resolve_model(api_key, model)
             try:
-                client = Groq(api_key=api_key.strip())
+                client = cls._client(api_key, model_name)
                 catalog = agent_tools.todo_catalog(context)
-                norm_msg = re.sub(r"[!.,?\s]+$", "", (message or "").strip().lower())
-                if norm_msg in cls._TRIVIAL_CHAT_MESSAGES:
-                    retrieved: Optional[Dict[str, Any]] = {}
-                else:
+                retrieved: Optional[Dict[str, Any]] = None
+                if cls._NEEDS_LOOKUP.search(message or ""):
                     retrieved = cls._route_and_retrieve(
                         client, model_name, agent_tools.TODO_TOOL_SPECS, agent_tools.TODO_TOOLS,
                         catalog, context, message, history,
                         today_str=context.get("today_date"),
                     )
-
-                if retrieved is not None:
-                    prompt_ctx: Dict[str, Any] = {
-                        **catalog,
-                        "retrieved_data": retrieved,
-                    }
-                else:
-                    # Compact fallback: never dump the entire raw dataset on free-tier models
-                    prompt_ctx = {
-                        **catalog,
-                        "today_plan": agent_tools.get_day_plan(context, {"date": context.get("today_date")}),
-                    }
+                prompt_ctx: Dict[str, Any] = {
+                    **({"retrieved_data": retrieved} if retrieved else {}),
+                    "work_status": agent_tools.work_snapshot(context),
+                    "all_routines": agent_tools.routine_roster(context),
+                    **catalog,
+                }
 
                 msgs: List[Dict[str, str]] = [
                     {"role": "system", "content": cls.TODO_CHAT_SYSTEM_PROMPT},
                     {
                         "role": "system",
-                        "content": f"Context:\n{json.dumps(prompt_ctx, ensure_ascii=False, default=str)[:3800]}",
+                        "content": f"Context:\n{json.dumps(prompt_ctx, ensure_ascii=False, default=str)[:7000]}",
                     },
                 ]
-                for h in history[-6:]:
+                # The app's history already ends with this message; don't send it twice.
+                if history and history[-1].get("role") == "user" and history[-1].get("content") == message:
+                    history = history[:-1]
+                for h in history[-8:]:
                     role = h.get("role", "user")
                     if role in ("user", "assistant"):
                         msgs.append({"role": role, "content": str(h.get("content", ""))[:350]})
@@ -1093,7 +1258,7 @@ Actions:
                     client=client,
                     model_name=model_name,
                     messages=msgs,
-                    temperature=0.25,
+                    temperature=0.5,
                     max_tokens=1024,
                 )
                 raw = completion.choices[0].message.content
@@ -1110,6 +1275,10 @@ Actions:
                         for a in (parsed.get("actions") or [])
                         if isinstance(a, dict) and a.get("action_type")
                     ]
+                    for act in actions:
+                        # The app stores a routine's title in its "category" field.
+                        if act.action_type in ("add_routine", "update_routine") and act.payload.get("title"):
+                            act.payload["category"] = act.payload["title"]
                     return ChatMessageResponse(
                         reply=str(parsed.get("reply") or "Done!"),
                         actions=actions,
@@ -1122,11 +1291,16 @@ Actions:
                     rb = cls._rule_based_todo_chat(message, context)
                     if rb.actions:
                         return rb
-                    wait_m = re.search(r'try again in\s+([\d.]+s)', str(exc), re.IGNORECASE)
-                    wait_hint = f" ({wait_m.group(1)})" if wait_m else " (~15-30s)"
+                    wait_s = cls._retry_after_seconds(exc)
+                    if wait_s is None:
+                        wait_hint = " a minute"
+                    elif wait_s < 90:
+                        wait_hint = f" about {int(wait_s) + 1} seconds"
+                    else:
+                        wait_hint = f" about {int(wait_s // 60) + 1} minutes"
                     return ChatMessageResponse(
                         reply=(
-                            f"I hit the free AI model's rate limit for a moment — please wait{wait_hint} and ask again, "
+                            f"I hit the free AI model's rate limit — please wait{wait_hint} and ask again, "
                             "or give me a quick task command (add, reschedule, timer, check-in) and I'll handle it right away!"
                         ),
                         actions=[],

@@ -129,6 +129,7 @@ class _TodoChatScreenState extends ConsumerState<TodoChatScreen> {
           'icon': item['icon'] ?? '🌸',
           'sectionId': item['sectionId'] ?? 'mrng',
           'timeOfDay': item['timeOfDay'] ?? 'Daily Routine',
+          'activeDays': item['activeDays'],
           'notifyEnabled': item['notifyEnabled'] == true,
           'notifyTime': item['notifyTime'],
         },
@@ -220,6 +221,7 @@ class _TodoChatScreenState extends ConsumerState<TodoChatScreen> {
         }
       }
 
+      var saveFailed = false;
       if (immediateActions.isNotEmpty) {
         final applied = await ref.read(financeApiServiceProvider).executeTodoChatActions(
               immediateActions,
@@ -227,12 +229,18 @@ class _TodoChatScreenState extends ConsumerState<TodoChatScreen> {
               currentDay: widget.currentDay,
             );
         if (applied > 0) _didMutate = true;
+        saveFailed = applied == 0;
       }
 
       if (!mounted) return;
       setState(() {
         if (proposed != null) _pendingBulkItems = proposed;
-        _messages.add({'role': 'assistant', 'content': reply});
+        _messages.add({
+          'role': 'assistant',
+          'content': saveFailed
+              ? "⚠️ I couldn't save that change, so your planner is unchanged. Please tell me the task name again."
+              : reply,
+        });
         _isSending = false;
       });
       await _persistHistory();

@@ -495,6 +495,7 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
 
     // Filtered routines sorted by order
     final visibleRoutines = _routines.where((r) {
+      if (r.schedule[_currentDay]?.isOff ?? false) return false; // not scheduled today
       return _currentFilter == 'all' || r.sectionId == _currentFilter;
     }).toList()
       ..sort((a, b) => a.order.compareTo(b.order));

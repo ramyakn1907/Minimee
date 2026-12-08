@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -5,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../storage/local_db_service.dart';
+import 'reminder_planner.dart';
 
 class AppNotificationItem {
   final String id;
@@ -53,8 +55,16 @@ class NotificationService {
   final ValueNotifier<int> unreadCount = ValueNotifier<int>(0);
   final ValueNotifier<int> todoChatUpdateCounter = ValueNotifier<int>(0);
   bool _permissionAskedThisSession = false;
+  // True once Android holds the planner reminders, so the app must not alert twice.
+  bool _phoneHasReminders = false;
+  Timer? _syncDebounce;
 
   Future<void> init() async {
+    LocalDbService.onPlannerChanged = () {
+      _syncDebounce?.cancel();
+      _syncDebounce = Timer(const Duration(milliseconds: 500), syncScheduledReminders);
+    };
+    await syncScheduledReminders();
     final items = await getNotifications();
     unreadCount.value = items.where((i) => !i.read).length;
   }
@@ -69,6 +79,29 @@ class NotificationService {
       return await _channel.invokeMethod<bool>('requestNotificationPermission') ?? false;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// Hands the upcoming reminders to Android so they fire with the app closed.
+  Future<void> syncScheduledReminders() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      final db = LocalDbService();
+      final reminders = planReminders(
+        now: DateTime.now(),
+        sections: await db.getPlannerSections(),
+        routines: await db.getPlannerRoutines(),
+        datedTodos: await db.getPlannerDatedTodos(),
+        logs: await db.getPlannerLogs(),
+        assistantState: await db.getAssistantState(),
+      );
+      await _channel.invokeMethod('scheduleReminders', {
+        'items': reminders.map((r) => r.toJson()).toList(),
+      });
+      _phoneHasReminders = true;
+    } catch (e) {
+      _phoneHasReminders = false;
+      debugPrint('Could not schedule reminders: $e');
     }
   }
 
@@ -113,6 +146,7 @@ class NotificationService {
     required String body,
     String category = 'transaction',
     String? dailyDedupeKey,
+    bool systemAlert = true,
   }) async {
     if (dailyDedupeKey != null) {
       final prefs = await SharedPreferences.getInstance();
@@ -137,7 +171,7 @@ class NotificationService {
     );
     await _saveNotifications(items);
 
-    if (!kIsWeb && Platform.isAndroid) {
+    if (systemAlert && !kIsWeb && Platform.isAndroid) {
       try {
         await _channel.invokeMethod('showNotification', {
           'id': DateTime.now().millisecondsSinceEpoch % 100000,
@@ -211,6 +245,7 @@ class NotificationService {
           body: 'You have $pendingCount pending task(s) in ${sec.name} ($nowHm).',
           category: 'todo_category',
           dailyDedupeKey: 'planner_sec_${sec.id}_${sec.notifyTime}',
+          systemAlert: !_phoneHasReminders,
         );
       }
     }
@@ -226,6 +261,7 @@ class NotificationService {
         body: sched?.text.isNotEmpty == true ? sched!.text : 'Time for your scheduled routine!',
         category: 'todo_task',
         dailyDedupeKey: 'planner_routine_${r.id}_${r.notifyTime}',
+        systemAlert: !_phoneHasReminders,
       );
     }
 
@@ -241,6 +277,7 @@ class NotificationService {
         body: d.note?.isNotEmpty == true ? d.note! : 'Scheduled To-Do reminder.',
         category: 'todo_task',
         dailyDedupeKey: 'planner_dated_${d.id}_${d.notifyTime}',
+        systemAlert: !_phoneHasReminders,
       );
     }
 
@@ -317,6 +354,7 @@ class NotificationService {
         body: notifBody,
         category: 'assistant_monitor',
         dailyDedupeKey: dedupeKey,
+        systemAlert: !_phoneHasReminders,
       );
     }
 

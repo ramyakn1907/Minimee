@@ -74,6 +74,15 @@ class MainActivity : FlutterActivity() {
                         showLocalNotification(id, title, body, channelId, channelName)
                         result.success(true)
                     }
+                    "scheduleReminders" -> {
+                        try {
+                            val items = call.argument<List<Map<String, Any?>>>("items") ?: emptyList()
+                            ReminderScheduler.replace(applicationContext, items)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("REMINDER_ERROR", e.message, null)
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }

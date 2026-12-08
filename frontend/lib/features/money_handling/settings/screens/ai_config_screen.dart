@@ -19,10 +19,13 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
   String? _testResult;
 
   static const List<Map<String, String>> _groqModels = [
-    {'id': 'openai/gpt-oss-20b', 'label': 'openai/gpt-oss-20b (Fast • General Tasks)'},
-    {'id': 'openai/gpt-oss-120b', 'label': 'openai/gpt-oss-120b (Complex Reasoning • Agents)'},
-    {'id': 'qwen/qwen3.8-27b', 'label': 'qwen/qwen3.8-27b (Reasoning & Technical)'},
-    {'id': 'openai/gpt-oss-safeguard-20b', 'label': 'openai/gpt-oss-safeguard-20b (Safety)'},
+    {'id': 'openai/gpt-oss-20b', 'label': 'Groq: openai/gpt-oss-20b (Fast • General)'},
+    {'id': 'openai/gpt-oss-120b', 'label': 'Groq: openai/gpt-oss-120b (Reasoning • Agents)'},
+    {'id': 'qwen/qwen3.8-27b', 'label': 'Groq: qwen/qwen3.8-27b (Reasoning)'},
+    {'id': 'openai/gpt-oss-safeguard-20b', 'label': 'Groq: openai/gpt-oss-safeguard-20b (Safety)'},
+    {'id': 'gemini-2.5-flash', 'label': 'Gemini: gemini-2.5-flash (Fast • High Free Limit)'},
+    {'id': 'gemini-2.5-flash-lite', 'label': 'Gemini: gemini-2.5-flash-lite (Lightest)'},
+    {'id': 'gemini-2.5-pro', 'label': 'Gemini: gemini-2.5-pro (Smartest)'},
   ];
 
   @override
@@ -49,14 +52,20 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
     final key = _keyController.text.trim();
     if (key.length < 15) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter a valid Groq API key (starts with gsk_...)')),
+        const SnackBar(content: Text('Please enter a valid Groq (gsk_...) or Gemini (AIza...) API key')),
       );
       return;
+    }
+    var targetModel = _selectedModel;
+    if (key.startsWith('AIza') && !targetModel.startsWith('gemini')) {
+      targetModel = 'gemini-2.5-flash';
+    } else if (key.startsWith('gsk_') && targetModel.startsWith('gemini')) {
+      targetModel = 'openai/gpt-oss-20b';
     }
 
     setState(() => _isSaving = true);
     try {
-      await ref.read(financeApiServiceProvider).configureGroqKey(key, model: _selectedModel);
+      await ref.read(financeApiServiceProvider).configureGroqKey(key, model: targetModel);
       _keyController.clear();
       _loadStatus();
       if (!mounted) return;
@@ -119,12 +128,12 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
                         children: [
                           Icon(Icons.vpn_key_outlined, color: AppColors.primary, size: 20),
                           SizedBox(width: 8),
-                          Text('Bring Your Own Key (BYOK)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                          Text('Bring Your Own Key (Groq or Gemini)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
                         ],
                       ),
                       SizedBox(height: 8),
                       Text(
-                        'Provide your personal Groq API key for AI-powered transaction understanding. Your key is encrypted at rest using AES-128 and never exposed to other users or logged.',
+                        'Provide your personal Groq (gsk_...) or Google Gemini (AIza...) API key for AI chat and transaction understanding.',
                         style: TextStyle(fontSize: 13, color: AppColors.textSecondary, height: 1.4),
                       ),
                     ],
@@ -178,7 +187,7 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
 
                 const SizedBox(height: 24),
                 const Text(
-                  'Select Groq AI Model',
+                  'Select AI Model (Groq / Gemini)',
                   style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
                 ),
                 const SizedBox(height: 8),
@@ -209,7 +218,7 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
                 ),
                 const SizedBox(height: 24),
                 const Text(
-                  'Enter / Replace Groq API Key',
+                  'Enter / Replace API Key',
                   style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
                 ),
                 const SizedBox(height: 10),
@@ -218,8 +227,8 @@ class _AiConfigScreenState extends ConsumerState<AiConfigScreen> {
                   controller: _keyController,
                   obscureText: true,
                   decoration: const InputDecoration(
-                    labelText: 'Groq API Key',
-                    hintText: 'gsk_...',
+                    labelText: 'Groq or Gemini API Key',
+                    hintText: 'gsk_... or AIza...',
                     prefixIcon: Icon(Icons.key),
                   ),
                 ),

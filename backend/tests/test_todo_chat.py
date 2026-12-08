@@ -140,14 +140,15 @@ def test_todo_chat_rate_limit_does_not_fire_second_llm_call(monkeypatch):
                     calls.append(1)
                     raise RuntimeError("Error code: 429 - rate_limit_exceeded")
 
-    monkeypatch.setattr("app.services.groq_service.Groq", lambda api_key: RateLimitBoom)
+    monkeypatch.setattr("app.services.groq_service.Groq", lambda api_key, **kwargs: RateLimitBoom)
+    groq_service._cooldowns.clear()
     res = groq_service.todo_chat_with_assistant(
         message="What is pending today?",
         history=[],
         context={"today_date": "2026-12-08", "sections": []},
         api_key="gsk_realish_key_123456789",
     )
-    assert len(calls) == 1
+    assert len(calls) == 2  # router only: chosen model, then backup; no answer call
     assert "rate limit" in res.reply.lower()
 
 
@@ -233,3 +234,146 @@ def test_groq_pacer_waits_and_retries_on_429(monkeypatch):
     assert len(attempts) == 2
     assert len(sleeps) == 1 and sleeps[0] == 3.0
     assert "All set!" in comp.choices[0].message.content
+
+
+def test_gemini_key_and_model_routing(monkeypatch):
+    posted = []
+
+    class FakeHttpResp:
+        status_code = 200
+        text = ""
+        @staticmethod
+        def json():
+            return {
+                "choices": [{"message": {"content": '{"reply": "Hi from Gemini!", "actions": []}'}}],
+                "usage": {"total_tokens": 90},
+            }
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        posted.append((url, headers, json))
+        return FakeHttpResp()
+
+    monkeypatch.setattr("app.services.groq_service.httpx.post", fake_post)
+    res = groq_service.todo_chat_with_assistant(
+        message="hi",
+        history=[],
+        context={"today_date": "2026-12-08", "sections": []},
+        api_key="AIzaSyFakeGeminiKeyForTesting12345",
+        model="openai/gpt-oss-20b",
+    )
+    assert res.used_llm is True
+    assert "Gemini" in res.reply
+    assert len(posted) == 1
+    assert "generativelanguage.googleapis.com" in posted[0][0]
+    assert posted[0][2]["model"] == "gemini-2.5-flash"
+
+
+def test_groq_long_rate_limit_switches_model_without_waiting(monkeypatch):
+    sleeps = []
+    models = []
+
+    class FakeResp:
+        usage = None
+        choices = []
+
+    class FakeClient:
+        api_key = "gsk_test_daily_cap_key_5678"
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**kwargs):
+                    models.append(kwargs["model"])
+                    if kwargs["model"] == "openai/gpt-oss-20b":
+                        raise RuntimeError("Error code: 429 - rate_limit_exceeded. Please try again in 4m3.2s.")
+                    return FakeResp()
+
+    monkeypatch.setattr("app.services.groq_service.time.sleep", lambda s: sleeps.append(s))
+    groq_service._usage_windows.clear()
+    groq_service._cooldowns.clear()
+
+    for _ in range(2):
+        groq_service._create_json_completion(
+            client=FakeClient(),
+            model_name="openai/gpt-oss-20b",
+            messages=[{"role": "user", "content": "hi"}],
+            max_tokens=200,
+        )
+
+    # The exhausted model is tried once, then skipped while it cools down.
+    assert models == ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "openai/gpt-oss-120b"]
+    assert sleeps == []
+    groq_service._cooldowns.clear()
+
+
+def test_groq_retry_after_parsing():
+    parse = groq_service._retry_after_seconds
+    assert parse(RuntimeError("try again in 2.5s.")) == 2.5
+    assert parse(RuntimeError("try again in 4m3.5s.")) == 243.5
+    assert parse(RuntimeError("try again in 1h2m3s.")) == 3723
+    assert parse(RuntimeError("try again in 450ms.")) == 0.45
+    assert parse(RuntimeError("something else")) is None
+
+
+def test_routine_roster_lists_every_routine_with_its_days():
+    from app.services import agent_tools
+
+    off = {"text": "❌ Rest Day", "status": "off"}
+    on = {"text": "Oil pulling", "status": "active"}
+    days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    roster = agent_tools.routine_roster({"routines": [
+        {"id": "r1", "category": "Drink warm water", "sectionId": "early"},
+        {"id": "r2", "category": "Oil pulling", "sectionId": "early",
+         "schedule": {d: (on if d in ("monday", "wednesday", "saturday") else off) for d in days}},
+    ]})
+    assert roster[0]["days"] == "daily"
+    assert roster[1] == {"id": "r2", "title": "Oil pulling", "sectionId": "early", "days": "mon,wed,sat"}
+
+
+def test_work_snapshot_tracks_pending_done_and_overdue():
+    from app.services import agent_tools
+
+    snap = agent_tools.work_snapshot({
+        "today_date": "2026-12-08",
+        "routines": [{"id": "r1", "category": "Warm water"}, {"id": "r2", "category": "Clean up"}],
+        "dated_todos": [
+            {"id": "d1", "title": "Pay rent", "startDate": "2026-12-05", "endDate": "2026-12-05"},
+            {"id": "d2", "title": "Call mom", "startDate": "2026-12-04", "endDate": "2026-12-04"},
+        ],
+        "logs": {"2026-12-08_routine_r1": True, "2026-12-04_dated_d2": True},
+    })
+    assert snap["done_today"] == ["Warm water"]
+    assert snap["pending_today"] == ["Clean up"]
+    assert [t["title"] for t in snap["overdue_todos"]] == ["Pay rent"]
+
+
+def test_everyday_chat_uses_a_single_ai_call(monkeypatch):
+    calls = []
+
+    class FakeChoice:
+        class message:
+            content = '{"reply": "Rough day? Take it easy.", "actions": []}'
+
+    class FakeResp:
+        usage = None
+        choices = [FakeChoice()]
+
+    class FakeClient:
+        api_key = "gsk_single_call_key_9999"
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**kwargs):
+                    calls.append(kwargs)
+                    return FakeResp()
+
+    monkeypatch.setattr("app.services.groq_service.Groq", lambda api_key, **kwargs: FakeClient)
+    groq_service._usage_windows.clear()
+    groq_service._cooldowns.clear()
+    res = groq_service.todo_chat_with_assistant(
+        message="i'm so tired today",
+        history=[],
+        context={"today_date": "2026-12-08", "sections": []},
+        api_key="gsk_realish_key_123456789",
+    )
+    assert len(calls) == 1
+    assert res.reply == "Rough day? Take it easy."

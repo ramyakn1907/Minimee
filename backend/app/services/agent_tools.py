@@ -539,6 +539,58 @@ TODO_TOOLS: Dict[str, Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]
 }
 
 
+def routine_roster(data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Every routine in short form, so the assistant never has to guess what exists."""
+    roster = []
+    for r in data.get("routines", [])[:40]:
+        sched = r.get("schedule") if isinstance(r.get("schedule"), dict) else {}
+        days = [d[:3] for d in _DAYS if not _is_routine_off(sched.get(d))]
+        roster.append({
+            "id": r.get("id"),
+            "title": r.get("category") or r.get("title"),
+            "sectionId": r.get("sectionId") or r.get("section_id"),
+            "days": "daily" if len(days) == 7 else ",".join(days),
+        })
+    return roster
+
+
+def work_snapshot(data: Dict[str, Any]) -> Dict[str, Any]:
+    """What the assistant should keep an eye on: today, missed work and what's coming."""
+    today = data.get("today_date") or date.today().isoformat()
+    try:
+        yesterday = (datetime.strptime(today, "%Y-%m-%d").date() - timedelta(days=1)).isoformat()
+    except ValueError:
+        yesterday = today
+    logs = data.get("logs") or {}
+
+    def names(plan: Dict[str, Any]) -> List[str]:
+        return [str(x.get("category") or x.get("title")) for x in plan["routines"] + plan["dated_todos"]]
+
+    overdue, upcoming = [], []
+    for t in data.get("dated_todos", []):
+        item = _slim_dated_todo(t)
+        start = str(item.get("startDate") or "")
+        end = str(item.get("endDate") or start)
+        short = {k: item.get(k) for k in ("id", "title", "startDate", "endDate", "notifyTime") if item.get(k)}
+        if end >= today:
+            upcoming.append(short)
+            continue
+        suffix = f"_dated_{item.get('id')}"
+        if not any(v is True and str(k).endswith(suffix) for k, v in logs.items()):
+            overdue.append(short)
+    overdue.sort(key=lambda x: str(x.get("endDate") or ""), reverse=True)
+    upcoming.sort(key=lambda x: str(x.get("startDate") or ""))
+
+    return {
+        "pending_today": names(get_day_plan(data, {"date": today, "status": "pending"})),
+        "done_today": names(get_day_plan(data, {"date": today, "status": "done"})),
+        "missed_yesterday": names(get_day_plan(data, {"date": yesterday, "status": "pending"})),
+        "overdue_todos": overdue[:8],
+        "dated_todos_today_and_later": upcoming[:20],
+        "water_glasses_today": int(logs.get(f"{today}_water") or 0),
+    }
+
+
 def todo_catalog(data: Dict[str, Any]) -> Dict[str, Any]:
     astate = data.get("assistant_state") or {}
     return {
