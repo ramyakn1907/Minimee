@@ -51,6 +51,7 @@ class NotificationService {
   static const _kAlertedDailyKey = 'minimee_alerted_daily_v1';
 
   final ValueNotifier<int> unreadCount = ValueNotifier<int>(0);
+  final ValueNotifier<int> todoChatUpdateCounter = ValueNotifier<int>(0);
   bool _permissionAskedThisSession = false;
 
   Future<void> init() async {
@@ -241,6 +242,139 @@ class NotificationService {
         category: 'todo_task',
         dailyDedupeKey: 'planner_dated_${d.id}_${d.notifyTime}',
       );
+    }
+
+    await checkAndFireAssistantMonitor();
+  }
+
+  /// Proactive personal assistant monitor:
+  /// 1. Daily morning briefing (07:00 - 11:59)
+  /// 2. Evening completion check-in (18:00 - 20:59)
+  /// 3. User-scheduled follow-up / night come-back (e.g. "come back at 10 PM")
+  Future<void> checkAndFireAssistantMonitor() async {
+    final db = LocalDbService();
+    final now = DateTime.now();
+    final todayStr = DateFormat('yyyy-MM-dd').format(now);
+    const weekdayMap = {
+      DateTime.monday: 'monday',
+      DateTime.tuesday: 'tuesday',
+      DateTime.wednesday: 'wednesday',
+      DateTime.thursday: 'thursday',
+      DateTime.friday: 'friday',
+      DateTime.saturday: 'saturday',
+      DateTime.sunday: 'sunday',
+    };
+    final todayDayId = weekdayMap[now.weekday] ?? 'monday';
+
+    final state = await db.getAssistantState();
+    final routines = await db.getPlannerRoutines();
+    final datedTodos = await db.getPlannerDatedTodos();
+    final logs = await db.getPlannerLogs();
+
+    final activeRoutines = routines.where((r) {
+      final sched = r.schedule[todayDayId];
+      return sched == null || !sched.isOff;
+    }).toList();
+
+    final activeDated = datedTodos.where((d) {
+      return d.startDate.compareTo(todayStr) <= 0 && todayStr.compareTo(d.endDate) <= 0;
+    }).toList();
+
+    final pendingRoutines = activeRoutines
+        .where((r) => logs['${todayStr}_routine_${r.id}'] != true)
+        .toList();
+    final pendingDated = activeDated
+        .where((d) => logs['${todayStr}_dated_${d.id}'] != true)
+        .toList();
+
+    final totalToday = activeRoutines.length + activeDated.length;
+    final pendingTotal = pendingRoutines.length + pendingDated.length;
+    final completedTotal = totalToday - pendingTotal;
+
+    List<String> pendingLines() {
+      final lines = <String>[];
+      for (final r in pendingRoutines.take(8)) {
+        lines.add('• ${r.icon} ${r.category}');
+      }
+      for (final d in pendingDated.take(8)) {
+        lines.add('• 📅 ${d.title}');
+      }
+      if (pendingTotal > lines.length) {
+        lines.add('• ...and ${pendingTotal - lines.length} more');
+      }
+      return lines;
+    }
+
+    Future<void> postAssistantCheckIn(String title, String notifBody, String chatMsg, String dedupeKey) async {
+      await db.appendTodoChatMessage({
+        'role': 'assistant',
+        'content': chatMsg,
+        'created_at': now.toIso8601String(),
+      });
+      todoChatUpdateCounter.value++;
+      await notify(
+        title: title,
+        body: notifBody,
+        category: 'assistant_monitor',
+        dailyDedupeKey: dedupeKey,
+      );
+    }
+
+    // 1. Morning briefing (07:00 - 11:59)
+    if (now.hour >= 7 && now.hour < 12 && state['morning_briefing_date'] != todayStr) {
+      await db.updateAssistantState({'morning_briefing_date': todayStr});
+      final preview = <String>[
+        ...activeRoutines.take(6).map((r) => '• ${r.icon} ${r.category}'),
+        ...activeDated.take(6).map((d) => '• 📅 ${d.title}'),
+      ];
+      final chatMsg = totalToday == 0
+          ? "Good morning! ☀️ You don't have any tasks scheduled for today yet. Let me know what needs to get done and I'll organize it for you!"
+          : "Good morning! ☀️ Here's your plan for today ($totalToday item${totalToday == 1 ? '' : 's'}):\n${preview.join('\n')}${totalToday > preview.length ? '\n• ...and ${totalToday - preview.length} more' : ''}\n\nTell me if anything else has to be done today!";
+      await postAssistantCheckIn(
+        '☀️ Good Morning! Today\'s Plan',
+        totalToday == 0
+            ? 'Your day is open — tell Blue what you want to get done today.'
+            : 'You have $totalToday task(s) lined up for today. Tap to review with Blue.',
+        chatMsg,
+        'assistant_morning_$todayStr',
+      );
+    }
+
+    // 2. Evening monitor check-in (18:00 - 20:59)
+    if (now.hour >= 18 && now.hour < 21 && state['evening_checkin_date'] != todayStr && totalToday > 0) {
+      await db.updateAssistantState({'evening_checkin_date': todayStr});
+      final chatMsg = pendingTotal == 0
+          ? "Evening check-in! 🌟 Amazing job — you've finished all $totalToday task(s) for today! Anything else you want to add or plan for tomorrow?"
+          : "Hey! Evening check-in 🌆 — you've completed $completedTotal of $totalToday tasks today.\n\nStill pending:\n${pendingLines().join('\n')}\n\nDid you finish any of these? Or tell me to reschedule them or come back again tonight!";
+      await postAssistantCheckIn(
+        '🌆 Evening Check-in',
+        pendingTotal == 0
+            ? 'All $totalToday tasks done today!'
+            : '$completedTotal/$totalToday done — $pendingTotal still pending. Check in with Blue.',
+        chatMsg,
+        'assistant_evening_$todayStr',
+      );
+    }
+
+    // 3. Scheduled follow-up / night come-back
+    final followupRaw = state['followup_at']?.toString();
+    if (followupRaw != null && followupRaw.isNotEmpty) {
+      final targetDt = DateTime.tryParse(followupRaw);
+      if (targetDt != null && !now.isBefore(targetDt)) {
+        final reason = state['followup_reason']?.toString() ?? 'Follow-up check-in';
+        await db.updateAssistantState({'followup_at': null, 'followup_reason': null});
+        final chatMsg = pendingTotal == 0
+            ? "Hey, I'm back as promised! 🌙 Looks like you wrapped up all your tasks for today. Ready to plan tomorrow?"
+            : "Hey, I'm back as promised! 🌙 ($reason)\n\nYou still have $pendingTotal pending task(s):\n${pendingLines().join('\n')}\n\nHave you done any of these, or should I reschedule them to tomorrow for you?";
+        await postAssistantCheckIn(
+          '🌙 Blue Check-in',
+          pendingTotal == 0
+              ? 'All tasks done for today!'
+              : '$pendingTotal pending task(s) left — tap to update or reschedule.',
+          chatMsg,
+          'assistant_followup_${targetDt.millisecondsSinceEpoch}',
+        );
+      }
     }
   }
 }

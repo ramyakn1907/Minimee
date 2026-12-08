@@ -442,6 +442,11 @@ class FinanceApiService {
       _db.savePlannerDarkMode(isDark);
 
   /// Sends a message to the To-Do / Routine LLM chat endpoint with offline fallback.
+  Future<List<Map<String, dynamic>>> getTodoChatHistory() => _db.getTodoChatHistory();
+  Future<void> saveTodoChatHistory(List<Map<String, dynamic>> messages) =>
+      _db.saveTodoChatHistory(messages);
+  Future<void> clearTodoChatHistory() => _db.clearTodoChatHistory();
+
   Future<Map<String, dynamic>> sendTodoChatMessage(
     String message,
     List<Map<String, String>> history, {
@@ -451,6 +456,11 @@ class FinanceApiService {
     final sections = await getPlannerSections();
     final routines = await getPlannerRoutines();
     final datedTodos = await getPlannerDatedTodos();
+    final logs = await getPlannerLogs();
+    final assistantState = await _db.getAssistantState();
+    final txns = await _db.getTransactionsRaw();
+    final accounts = await _db.getBankAccounts();
+    final categories = await _db.getCategories();
     final settings = await _db.getSettings();
     final groqKey = (settings['groq_api_key'] ?? '').toString().trim();
     final groqModel = (settings['groq_model'] ?? '').toString().trim();
@@ -464,6 +474,11 @@ class FinanceApiService {
           'sections': sections.map((s) => s.toJson()).toList(),
           'routines': routines.map((r) => r.toJson()).toList(),
           'dated_todos': datedTodos.map((d) => d.toJson()).toList(),
+          'logs': logs,
+          'assistant_state': assistantState,
+          'transactions': txns,
+          'bank_accounts': accounts.map((a) => a.toJson()).toList(),
+          'categories': categories,
           'selected_date': selectedDate,
           'today_date': todayStr,
           'current_day': currentDay,
@@ -857,6 +872,63 @@ class FinanceApiService {
         final glasses = int.tryParse((p['glasses'] ?? 0).toString()) ?? 0;
         final d = (p['date'] ?? selectedDate).toString();
         logs['${d}_water'] = glasses.clamp(0, 8);
+        applied++;
+      } else if (type == 'reschedule_task') {
+        final id = p['id']?.toString();
+        final match = (p['matchTitle'] ?? '').toString().toLowerCase().trim();
+        final targetDate = (p['targetDate'] ?? p['newStartDate'] ?? '').toString().trim();
+        final newTime = p['newNotifyTime']?.toString();
+        if (targetDate.isNotEmpty) {
+          final dIdx = datedTodos.indexWhere((d) =>
+              (id != null && d.id == id) ||
+              (match.isNotEmpty && d.title.toLowerCase().contains(match)));
+          if (dIdx >= 0) {
+            final cur = datedTodos[dIdx];
+            datedTodos[dIdx] = cur.copyWith(
+              startDate: targetDate,
+              endDate: (p['newEndDate'] ?? targetDate).toString(),
+              notifyEnabled: newTime != null ? true : cur.notifyEnabled,
+              notifyTime: newTime ?? cur.notifyTime,
+            );
+            applied++;
+          } else {
+            final rIdx = routines.indexWhere((r) =>
+                (id != null && r.id == id) ||
+                (match.isNotEmpty && r.category.toLowerCase().contains(match)));
+            if (rIdx >= 0) {
+              final r = routines[rIdx];
+              datedTodos.add(DatedTodoItem(
+                id: 'dated_${DateTime.now().microsecondsSinceEpoch}_${r.id}',
+                title: '${r.icon} ${r.category}',
+                startDate: targetDate,
+                endDate: targetDate,
+                sectionId: r.sectionId,
+                note: r.note ?? 'Rescheduled from $selectedDate',
+                createdAt: todayStr,
+                notifyEnabled: newTime != null ? true : r.notifyEnabled,
+                notifyTime: newTime ?? r.notifyTime,
+              ));
+              logs['${selectedDate}_routine_${r.id}'] = true;
+              applied++;
+            }
+          }
+        }
+      } else if (type == 'schedule_followup') {
+        final timeStr = (p['followup_time'] ?? '21:30').toString().trim();
+        final dateStr = (p['followup_date'] ?? todayStr).toString().trim();
+        final reason = (p['reason'] ?? 'Night check-in').toString().trim();
+        final parts = timeStr.split(':');
+        final base = DateTime.tryParse(dateStr) ?? DateTime.now();
+        final h = parts.isNotEmpty ? (int.tryParse(parts[0]) ?? 21) : 21;
+        final m = parts.length > 1 ? (int.tryParse(parts[1]) ?? 30) : 30;
+        var scheduled = DateTime(base.year, base.month, base.day, h, m);
+        if (scheduled.isBefore(DateTime.now()) && p['followup_date'] == null) {
+          scheduled = scheduled.add(const Duration(days: 1));
+        }
+        await _db.updateAssistantState({
+          'followup_at': scheduled.toIso8601String(),
+          'followup_reason': reason,
+        });
         applied++;
       }
     }

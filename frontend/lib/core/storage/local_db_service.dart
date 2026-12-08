@@ -20,6 +20,8 @@ class LocalDbService {
   static const _kBankAccountsKey = 'minimee_bank_accounts_v1';
   static const _kCategoriesKey = 'minimee_categories_v1';
   static const _kChatHistoryKey = 'minimee_chat_history_v1';
+  static const _kTodoChatHistoryKey = 'minimee_todo_chat_history_v1';
+  static const _kAssistantStateKey = 'minimee_assistant_state_v1';
   static const _kSettingsKey = 'minimee_settings_v1';
   static const _kPlannerSectionsKey = 'glow_planner_sections_v4';
   static const _kPlannerRoutinesKey = 'glow_planner_routines_v4';
@@ -423,6 +425,50 @@ class LocalDbService {
   Future<void> clearChatHistory() async {
     final prefs = await _prefs;
     await prefs.remove(_kChatHistoryKey);
+  }
+
+  // ---------------- TODO ASSISTANT CHAT & STATE ----------------
+  Future<List<Map<String, dynamic>>> getTodoChatHistory() async {
+    final prefs = await _prefs;
+    final raw = prefs.getString(_kTodoChatHistoryKey);
+    if (raw == null || raw.isEmpty) return [];
+    final list = jsonDecode(raw) as List<dynamic>;
+    return list.map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  Future<void> saveTodoChatHistory(List<Map<String, dynamic>> messages) async {
+    final prefs = await _prefs;
+    final trimmed = messages.length > 100 ? messages.sublist(messages.length - 100) : messages;
+    await prefs.setString(_kTodoChatHistoryKey, jsonEncode(trimmed));
+  }
+
+  Future<void> appendTodoChatMessage(Map<String, dynamic> message) async {
+    final history = await getTodoChatHistory();
+    history.add(message);
+    await saveTodoChatHistory(history);
+  }
+
+  Future<void> clearTodoChatHistory() async {
+    final prefs = await _prefs;
+    await prefs.remove(_kTodoChatHistoryKey);
+  }
+
+  Future<Map<String, dynamic>> getAssistantState() async {
+    final prefs = await _prefs;
+    final raw = prefs.getString(_kAssistantStateKey);
+    if (raw == null || raw.isEmpty) return {};
+    return Map<String, dynamic>.from(jsonDecode(raw) as Map);
+  }
+
+  Future<void> saveAssistantState(Map<String, dynamic> state) async {
+    final prefs = await _prefs;
+    await prefs.setString(_kAssistantStateKey, jsonEncode(state));
+  }
+
+  Future<void> updateAssistantState(Map<String, dynamic> updates) async {
+    final state = await getAssistantState();
+    state.addAll(updates);
+    await saveAssistantState(state);
   }
 
   // ---------------- TRANSACTIONS ----------------

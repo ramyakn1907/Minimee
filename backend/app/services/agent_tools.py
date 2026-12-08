@@ -24,11 +24,23 @@ MONEY_TOOL_SPECS = """Tools (read-only). Reply {"tool_calls":[{"tool":"<name>","
 - get_transaction {id}
 - list_mail_accounts {}"""
 
-TODO_TOOL_SPECS = """Tools (read-only). Reply {"tool_calls":[{"tool":"<name>","args":{...}}]} using only what the question needs; use [] if no data is needed.
+TODO_TOOL_SPECS = """Tools (read-only). Reply {"tool_calls":[{"tool":"<name>","args":{...}}]} using the NARROWEST filters possible so minimal data is returned; [] if none needed.
+Planner/Assistant:
+- get_day_plan {date?: YYYY-MM-DD, section_id?, status?: done|pending|all, query?}
+- get_pending_tasks {date?: YYYY-MM-DD, section_id?, query?}
+- get_completion_summary {date_from?: YYYY-MM-DD, date_to?: YYYY-MM-DD, section_id?}
 - list_sections {}
-- list_routines {section_id?, query?, day?: monday..sunday}
-- list_dated_todos {query?, section_id?, date_from?: YYYY-MM-DD, date_to?: YYYY-MM-DD, date?: YYYY-MM-DD}
-- get_day_plan {date?: YYYY-MM-DD}  (routines for that weekday + dated to-dos active that day)"""
+- list_routines {section_id?, query?, day?: monday..sunday, date?: YYYY-MM-DD, status?: done|pending|all, has_timer?: bool, limit?: int<=20}
+- list_dated_todos {query?, section_id?, date?: YYYY-MM-DD, date_from?: YYYY-MM-DD, date_to?: YYYY-MM-DD, status?: done|pending|all, has_timer?: bool, sort?: date_asc|date_desc, limit?: int<=20}
+- get_water_status {date?: YYYY-MM-DD}
+- get_assistant_status {}  (morning/evening check-in & scheduled follow-up)
+Diary & Finance (use only if user asks about memories/diary or money/spending/balances/returns):
+- search_diary_entries {query?, date?: YYYY-MM-DD, date_from?: YYYY-MM-DD, date_to?: YYYY-MM-DD, mood?, tag?, limit?: int<=10}
+- get_balances {}
+- search_transactions {query?, type?: income|expense|transfer, category?, account?, date?: YYYY-MM-DD, date_from?: YYYY-MM-DD, date_to?: YYYY-MM-DD, min_amount?, max_amount?, sort?: date_desc|date_asc|amount_desc|amount_asc, limit?: int<=15}
+- summarize_transactions {group_by: category|merchant|account|month|day|type, type?, category?, account?, date?: YYYY-MM-DD, date_from?: YYYY-MM-DD, date_to?: YYYY-MM-DD, top?: int}
+- get_pending_returns {}
+- get_pending_clarifications {}"""
 
 
 def _f(v: Any, default: float = 0.0) -> float:
@@ -60,7 +72,9 @@ def _filter_txns(txns: List[Dict[str, Any]], a: Dict[str, Any]) -> List[Dict[str
     acc = str(a.get("account") or "").strip().lower()
     status = str(a.get("status") or "").strip().lower()
     lo, hi = a.get("min_amount"), a.get("max_amount")
-    d_from, d_to = _d(a.get("date_from")), _d(a.get("date_to"))
+    exact_d = _d(a.get("date"))
+    d_from = exact_d or _d(a.get("date_from"))
+    d_to = exact_d or _d(a.get("date_to"))
     out = []
     for t in txns:
         if not status and t.get("status") == "rejected":
@@ -81,9 +95,9 @@ def _filter_txns(txns: List[Dict[str, Any]], a: Dict[str, Any]) -> List[Dict[str
         if hi is not None and amt > _f(hi):
             continue
         dt = _d(t.get("date"))
-        if d_from and dt and dt < d_from:
+        if d_from and (not dt or dt < d_from):
             continue
-        if d_to and dt and dt > d_to:
+        if d_to and (not dt or dt > d_to):
             continue
         if q:
             hay = " ".join(str(t.get(k) or "") for k in ("merchant", "reason", "category", "description", "account_name")).lower()
@@ -215,9 +229,50 @@ def money_catalog(data: Dict[str, Any]) -> Dict[str, Any]:
 _DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
 
-def _slim_routine(r: Dict[str, Any]) -> Dict[str, Any]:
-    keys = ("id", "section_id", "category", "icon", "notify_enabled", "notify_time", "schedule")
-    return {k: r.get(k) for k in keys if r.get(k) not in (None, "")}
+def _slim_routine(r: Dict[str, Any], include_schedule: bool = True) -> Dict[str, Any]:
+    out = {
+        "id": r.get("id"),
+        "sectionId": r.get("sectionId") or r.get("section_id"),
+        "category": r.get("category"),
+        "icon": r.get("icon"),
+        "notifyEnabled": r.get("notifyEnabled") if "notifyEnabled" in r else r.get("notify_enabled"),
+        "notifyTime": r.get("notifyTime") or r.get("notify_time"),
+    }
+    if include_schedule and r.get("schedule"):
+        out["schedule"] = r.get("schedule")
+    return {k: v for k, v in out.items() if v not in (None, "")}
+
+
+def _slim_dated_todo(t: Dict[str, Any]) -> Dict[str, Any]:
+    out = {
+        "id": t.get("id"),
+        "title": t.get("title"),
+        "sectionId": t.get("sectionId") or t.get("section_id"),
+        "startDate": t.get("startDate") or t.get("start_date"),
+        "endDate": t.get("endDate") or t.get("end_date"),
+        "note": t.get("note"),
+        "notifyEnabled": t.get("notifyEnabled") if "notifyEnabled" in t else t.get("notify_enabled"),
+        "notifyTime": t.get("notifyTime") or t.get("notify_time"),
+    }
+    return {k: v for k, v in out.items() if v not in (None, "")}
+
+
+def _is_routine_off(entry: Any) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("isOff") or entry.get("status") == "off":
+        return True
+    txt = str(entry.get("text") or "")
+    return "❌" in txt or "—" in txt
+
+
+def _resolve_day_and_weekday(data: Dict[str, Any], a: Dict[str, Any]) -> tuple[str, str]:
+    day = _d(a.get("date")) or data.get("selected_date") or data.get("today_date") or date.today().isoformat()
+    try:
+        weekday = _DAYS[datetime.strptime(day, "%Y-%m-%d").weekday()]
+    except ValueError:
+        weekday = data.get("current_day") or "monday"
+    return day, weekday
 
 
 def list_sections(data: Dict[str, Any], a: Dict[str, Any]) -> Dict[str, Any]:
@@ -225,19 +280,41 @@ def list_sections(data: Dict[str, Any], a: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def list_routines(data: Dict[str, Any], a: Dict[str, Any]) -> Dict[str, Any]:
-    sec = str(a.get("section_id") or "")
-    q = str(a.get("query") or "").lower()
-    day = str(a.get("day") or "").lower()
+    sec = str(a.get("section_id") or "").strip()
+    q = str(a.get("query") or "").strip().lower()
+    day = str(a.get("day") or "").strip().lower()
+    check_date = _d(a.get("date")) or data.get("selected_date") or data.get("today_date") or date.today().isoformat()
+    status = str(a.get("status") or "all").strip().lower()
+    has_timer = a.get("has_timer")
+    try:
+        limit = max(1, min(int(a.get("limit") or 20), 25))
+    except (TypeError, ValueError):
+        limit = 20
+    logs = data.get("logs") or {}
     rows = []
     for r in data.get("routines", []):
         if sec and str(r.get("section_id") or r.get("sectionId") or "") != sec:
             continue
-        if q and q not in str(r).lower():
+        if q and q not in str(r.get("category") or r.get("title") or "").lower():
             continue
-        if day and isinstance(r.get("schedule"), dict) and day not in r["schedule"]:
+        if has_timer is not None:
+            enabled = bool(r.get("notifyEnabled") if "notifyEnabled" in r else r.get("notify_enabled"))
+            if enabled != bool(has_timer):
+                continue
+        if day and isinstance(r.get("schedule"), dict):
+            entry = r["schedule"].get(day)
+            if entry is not None and _is_routine_off(entry):
+                continue
+        done = logs.get(f"{check_date}_routine_{r.get('id')}") is True
+        if status == "done" and not done:
             continue
-        rows.append(_slim_routine(r))
-    return {"count": len(rows), "routines": rows[:MAX_ROWS]}
+        if status == "pending" and done:
+            continue
+        item = _slim_routine(r, include_schedule=bool(day))
+        if status != "all" or a.get("date"):
+            item["done"] = done
+        rows.append(item)
+    return {"count": len(rows), "routines": rows[:limit]}
 
 
 def _todo_active_on(t: Dict[str, Any], day: str) -> bool:
@@ -247,15 +324,28 @@ def _todo_active_on(t: Dict[str, Any], day: str) -> bool:
 
 
 def list_dated_todos(data: Dict[str, Any], a: Dict[str, Any]) -> Dict[str, Any]:
-    sec = str(a.get("section_id") or "")
-    q = str(a.get("query") or "").lower()
+    sec = str(a.get("section_id") or "").strip()
+    q = str(a.get("query") or "").strip().lower()
     d_from, d_to, on = _d(a.get("date_from")), _d(a.get("date_to")), _d(a.get("date"))
+    check_date = on or data.get("selected_date") or data.get("today_date") or date.today().isoformat()
+    status = str(a.get("status") or "all").strip().lower()
+    has_timer = a.get("has_timer")
+    sort = str(a.get("sort") or "date_asc").strip().lower()
+    try:
+        limit = max(1, min(int(a.get("limit") or 20), 25))
+    except (TypeError, ValueError):
+        limit = 20
+    logs = data.get("logs") or {}
     rows = []
     for t in data.get("dated_todos", []):
         if sec and str(t.get("section_id") or t.get("sectionId") or "") != sec:
             continue
-        if q and q not in str(t).lower():
+        if q and q not in str(t.get("title") or "").lower() and q not in str(t.get("note") or "").lower():
             continue
+        if has_timer is not None:
+            enabled = bool(t.get("notifyEnabled") if "notifyEnabled" in t else t.get("notify_enabled"))
+            if enabled != bool(has_timer):
+                continue
         s = _d(t.get("start_date") or t.get("startDate")) or ""
         e = _d(t.get("end_date") or t.get("endDate")) or s
         if on and not (s <= on <= e):
@@ -264,25 +354,171 @@ def list_dated_todos(data: Dict[str, Any], a: Dict[str, Any]) -> Dict[str, Any]:
             continue
         if d_to and s > d_to:
             continue
-        rows.append(t)
-    return {"count": len(rows), "todos": rows[:MAX_ROWS]}
+        done = logs.get(f"{check_date}_dated_{t.get('id')}") is True
+        if status == "done" and not done:
+            continue
+        if status == "pending" and done:
+            continue
+        item = _slim_dated_todo(t)
+        if status != "all" or on:
+            item["done"] = done
+        rows.append(item)
+    rows.sort(key=lambda x: str(x.get("startDate") or ""), reverse=(sort == "date_desc"))
+    return {"count": len(rows), "todos": rows[:limit]}
 
 
 def get_day_plan(data: Dict[str, Any], a: Dict[str, Any]) -> Dict[str, Any]:
-    day = _d(a.get("date")) or data.get("selected_date") or data.get("today_date") or date.today().isoformat()
-    try:
-        weekday = _DAYS[datetime.strptime(day, "%Y-%m-%d").weekday()]
-    except ValueError:
-        weekday = data.get("current_day") or "monday"
+    day, weekday = _resolve_day_and_weekday(data, a)
+    sec = str(a.get("section_id") or "").strip()
+    q = str(a.get("query") or "").strip().lower()
+    status = str(a.get("status") or "all").strip().lower()
+    logs = data.get("logs") or {}
     routines = []
+    completed = 0
+    total = 0
     for r in data.get("routines", []):
+        if sec and str(r.get("section_id") or r.get("sectionId") or "") != sec:
+            continue
+        if q and q not in str(r.get("category") or r.get("title") or "").lower():
+            continue
         sched = r.get("schedule") if isinstance(r.get("schedule"), dict) else {}
         entry = sched.get(weekday)
-        if isinstance(entry, dict) and entry.get("isOff"):
+        if _is_routine_off(entry):
             continue
-        routines.append({**_slim_routine(r), "today": entry})
-    todos = [t for t in data.get("dated_todos", []) if _todo_active_on(t, day)]
-    return {"date": day, "weekday": weekday, "routines": routines[:MAX_ROWS], "dated_todos": todos[:MAX_ROWS]}
+        rid = r.get("id")
+        done = logs.get(f"{day}_routine_{rid}") is True
+        total += 1
+        if done:
+            completed += 1
+        if status == "done" and not done:
+            continue
+        if status == "pending" and done:
+            continue
+        item = {**_slim_routine(r, include_schedule=False), "done": done}
+        if isinstance(entry, dict) and entry.get("text"):
+            item["today"] = entry.get("text")
+        routines.append(item)
+    todos = []
+    for t in data.get("dated_todos", []):
+        if sec and str(t.get("section_id") or t.get("sectionId") or "") != sec:
+            continue
+        if q and q not in str(t.get("title") or "").lower() and q not in str(t.get("note") or "").lower():
+            continue
+        if not _todo_active_on(t, day):
+            continue
+        tid = t.get("id")
+        done = logs.get(f"{day}_dated_{tid}") is True
+        total += 1
+        if done:
+            completed += 1
+        if status == "done" and not done:
+            continue
+        if status == "pending" and done:
+            continue
+        todos.append({**_slim_dated_todo(t), "done": done})
+    return {
+        "date": day,
+        "weekday": weekday,
+        "completed_count": completed,
+        "pending_count": total - completed,
+        "water_glasses": int(logs.get(f"{day}_water") or 0),
+        "routines": routines[:20],
+        "dated_todos": todos[:20],
+    }
+
+
+def get_pending_tasks(data: Dict[str, Any], a: Dict[str, Any]) -> Dict[str, Any]:
+    plan = get_day_plan(data, {**a, "status": "pending"})
+    return {
+        "date": plan["date"],
+        "weekday": plan["weekday"],
+        "completed_count": plan["completed_count"],
+        "pending_count": plan["pending_count"],
+        "pending_routines": plan["routines"],
+        "pending_dated_todos": plan["dated_todos"],
+    }
+
+
+def get_completion_summary(data: Dict[str, Any], a: Dict[str, Any]) -> Dict[str, Any]:
+    today_str = data.get("today_date") or date.today().isoformat()
+    sec = str(a.get("section_id") or "").strip()
+    d_to = _d(a.get("date_to")) or today_str
+    try:
+        end_dt = datetime.strptime(d_to, "%Y-%m-%d").date()
+    except ValueError:
+        end_dt = date.today()
+    d_from = _d(a.get("date_from")) or (end_dt - timedelta(days=6)).isoformat()
+    try:
+        start_dt = datetime.strptime(d_from, "%Y-%m-%d").date()
+    except ValueError:
+        start_dt = end_dt - timedelta(days=6)
+    days_out = []
+    cur = start_dt
+    while cur <= end_dt and len(days_out) < 14:
+        p = get_day_plan(data, {"date": cur.isoformat(), **({"section_id": sec} if sec else {})})
+        total = p["completed_count"] + p["pending_count"]
+        days_out.append({
+            "date": p["date"],
+            "completed": p["completed_count"],
+            "total": total,
+            "water_glasses": p["water_glasses"],
+        })
+        cur += timedelta(days=1)
+    return {"date_from": start_dt.isoformat(), "date_to": end_dt.isoformat(), "days": days_out}
+
+
+def get_water_status(data: Dict[str, Any], a: Dict[str, Any]) -> Dict[str, Any]:
+    day, _ = _resolve_day_and_weekday(data, a)
+    logs = data.get("logs") or {}
+    return {"date": day, "glasses": int(logs.get(f"{day}_water") or 0), "goal": 8}
+
+
+def get_assistant_status(data: Dict[str, Any], a: Dict[str, Any]) -> Dict[str, Any]:
+    return {"assistant_state": data.get("assistant_state") or {}}
+
+
+def search_diary_entries(data: Dict[str, Any], a: Dict[str, Any]) -> Dict[str, Any]:
+    q = str(a.get("query") or "").strip().lower()
+    mood = str(a.get("mood") or "").strip().lower()
+    tag = str(a.get("tag") or "").strip().lower().lstrip("#")
+    exact_d = _d(a.get("date"))
+    d_from = exact_d or _d(a.get("date_from"))
+    d_to = exact_d or _d(a.get("date_to"))
+    try:
+        limit = max(1, min(int(a.get("limit") or 10), 15))
+    except (TypeError, ValueError):
+        limit = 10
+    rows = []
+    for e in data.get("diary_entries", []) or []:
+        dt = _d(e.get("date")) or ""
+        if d_from and dt < d_from:
+            continue
+        if d_to and dt > d_to:
+            continue
+        if mood and mood not in str(e.get("mood") or "").lower():
+            continue
+        entry_tags = [str(t).lower().lstrip("#") for t in (e.get("tags") or [])]
+        if tag and not any(tag in t for t in entry_tags):
+            continue
+        if q:
+            hay = " ".join([
+                str(e.get("title") or ""),
+                str(e.get("content") or ""),
+                " ".join(entry_tags),
+            ]).lower()
+            if q not in hay:
+                continue
+        content = str(e.get("content") or "")
+        rows.append({
+            "id": e.get("id"),
+            "date": dt,
+            "title": e.get("title"),
+            "mood": e.get("mood"),
+            "tags": e.get("tags"),
+            "snippet": content[:260] + ("..." if len(content) > 260 else ""),
+        })
+    rows.sort(key=lambda x: x.get("date") or "", reverse=True)
+    return {"count": len(rows), "entries": rows[:limit]}
 
 
 TODO_TOOLS: Dict[str, Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]] = {
@@ -290,10 +526,21 @@ TODO_TOOLS: Dict[str, Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]
     "list_routines": list_routines,
     "list_dated_todos": list_dated_todos,
     "get_day_plan": get_day_plan,
+    "get_pending_tasks": get_pending_tasks,
+    "get_completion_summary": get_completion_summary,
+    "get_water_status": get_water_status,
+    "get_assistant_status": get_assistant_status,
+    "search_diary_entries": search_diary_entries,
+    "get_balances": get_balances,
+    "search_transactions": search_transactions,
+    "summarize_transactions": summarize_transactions,
+    "get_pending_returns": get_pending_returns,
+    "get_pending_clarifications": get_pending_clarifications,
 }
 
 
 def todo_catalog(data: Dict[str, Any]) -> Dict[str, Any]:
+    astate = data.get("assistant_state") or {}
     return {
         "today": data.get("today_date"),
         "selected_date": data.get("selected_date"),
@@ -301,6 +548,9 @@ def todo_catalog(data: Dict[str, Any]) -> Dict[str, Any]:
         "sections": [{"id": s.get("id"), "name": s.get("name")} for s in data.get("sections", [])],
         "routine_count": len(data.get("routines", [])),
         "dated_todo_count": len(data.get("dated_todos", [])),
+        "diary_count": len(data.get("diary_entries", []) or []),
+        "transaction_count": len(data.get("transactions", []) or []),
+        "followup_at": astate.get("followup_at"),
     }
 
 

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/services/notification_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/services/finance_api_service.dart';
 
@@ -29,20 +30,60 @@ class _TodoChatScreenState extends ConsumerState<TodoChatScreen> {
   @override
   void initState() {
     super.initState();
-    _messages.add({
-      'role': 'assistant',
-      'content':
-          'Hi! I\'m Blue, your calm personal assistant.\n\n'
-          'I can help you organize your day:\n'
-          '• Bulk upload: Paste a list of tasks and I\'ll arrange them for your confirmation.\n'
-          '• Copy routines: e.g. "Copy my morning routine to tomorrow"\n'
-          '• Timers: e.g. "Set a timer for Morning at 7:00 AM"\n'
-          '• Quick edits: Add, update, complete, or remove any task anytime.',
-    });
+    NotificationService.instance.todoChatUpdateCounter.addListener(_onProactiveUpdate);
+    _initChat();
+  }
+
+  Future<void> _initChat() async {
+    await NotificationService.instance.checkAndFireAssistantMonitor();
+    await _loadHistory(seedGreetingIfEmpty: true);
+  }
+
+  void _onProactiveUpdate() {
+    if (mounted) _loadHistory(seedGreetingIfEmpty: false);
+  }
+
+  Future<void> _loadHistory({required bool seedGreetingIfEmpty}) async {
+    final api = ref.read(financeApiServiceProvider);
+    final saved = await api.getTodoChatHistory();
+    if (!mounted) return;
+    if (saved.isEmpty && seedGreetingIfEmpty) {
+      final greeting = {
+        'role': 'assistant',
+        'content':
+            'Hi! I\'m Blue, your personal assistant.\n\n'
+            'I\'ll brief you each morning on what\'s lined up, check in with you in the evening, '
+            'and reschedule or follow up at night whenever you ask. You can also ask me anything '
+            'about your tasks, diary memories, or finances!',
+      };
+      setState(() {
+        _messages
+          ..clear()
+          ..add(greeting);
+      });
+      await api.saveTodoChatHistory(_messages);
+    } else {
+      setState(() {
+        _messages
+          ..clear()
+          ..addAll(saved);
+      });
+    }
+    _scrollToBottom();
+  }
+
+  Future<void> _persistHistory() async {
+    await ref.read(financeApiServiceProvider).saveTodoChatHistory(_messages);
+  }
+
+  Future<void> _clearHistory() async {
+    await ref.read(financeApiServiceProvider).clearTodoChatHistory();
+    await _loadHistory(seedGreetingIfEmpty: true);
   }
 
   @override
   void dispose() {
+    NotificationService.instance.todoChatUpdateCounter.removeListener(_onProactiveUpdate);
     _msgController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -106,6 +147,7 @@ class _TodoChatScreenState extends ConsumerState<TodoChatScreen> {
         'content': '✅ Confirmed! Added **$count** arranged task(s) to your planner.',
       });
     });
+    await _persistHistory();
     _scrollToBottom();
   }
 
@@ -117,6 +159,7 @@ class _TodoChatScreenState extends ConsumerState<TodoChatScreen> {
         'content': 'Cancelled bulk upload. Nothing was added — feel free to send another list or edit!',
       });
     });
+    _persistHistory();
     _scrollToBottom();
   }
 
@@ -191,6 +234,7 @@ class _TodoChatScreenState extends ConsumerState<TodoChatScreen> {
         _messages.add({'role': 'assistant', 'content': reply});
         _isSending = false;
       });
+      await _persistHistory();
       _scrollToBottom();
     } catch (e) {
       if (!mounted) return;
@@ -198,6 +242,7 @@ class _TodoChatScreenState extends ConsumerState<TodoChatScreen> {
         _messages.add({'role': 'assistant', 'content': '⚠️ Error: $e'});
         _isSending = false;
       });
+      await _persistHistory();
     }
   }
 
@@ -224,10 +269,17 @@ class _TodoChatScreenState extends ConsumerState<TodoChatScreen> {
           title: const Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Blue • To-Do Assistant', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
-              Text('Routines • Timers • Bulk Tasks', style: TextStyle(fontSize: 11, color: AppColors.textSecondary)),
+              Text('Blue • Personal Assistant', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+              Text('Daily Briefings • Check-ins • Planner', style: TextStyle(fontSize: 11, color: AppColors.textSecondary)),
             ],
           ),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.delete_outline_rounded),
+              tooltip: 'Clear chat history',
+              onPressed: _clearHistory,
+            ),
+          ],
         ),
         body: Column(
           children: [
@@ -238,18 +290,23 @@ class _TodoChatScreenState extends ConsumerState<TodoChatScreen> {
               child: Row(
                 children: [
                   ActionChip(
+                    label: const Text('☀️ Today\'s work', style: TextStyle(fontSize: 11)),
+                    onPressed: () => _sendMessage('What work do I have for today?'),
+                  ),
+                  const SizedBox(width: 6),
+                  ActionChip(
+                    label: const Text('⏳ What\'s pending?', style: TextStyle(fontSize: 11)),
+                    onPressed: () => _sendMessage('What tasks are still pending today?'),
+                  ),
+                  const SizedBox(width: 6),
+                  ActionChip(
+                    label: const Text('🌙 Come back at night', style: TextStyle(fontSize: 11)),
+                    onPressed: () => _sendMessage('Come back again at night and ask me'),
+                  ),
+                  const SizedBox(width: 6),
+                  ActionChip(
                     label: const Text('📋 Copy routine to tomorrow', style: TextStyle(fontSize: 11)),
                     onPressed: () => _sendMessage('Copy my routine to tomorrow date also'),
-                  ),
-                  const SizedBox(width: 6),
-                  ActionChip(
-                    label: const Text('⏰ Morning category timer 7am', style: TextStyle(fontSize: 11)),
-                    onPressed: () => _sendMessage('Set timer for Morning category at 7:00 AM'),
-                  ),
-                  const SizedBox(width: 6),
-                  ActionChip(
-                    label: const Text('💧 Log 4 water glasses', style: TextStyle(fontSize: 11)),
-                    onPressed: () => _sendMessage('Set water to 4 glasses'),
                   ),
                 ],
               ),

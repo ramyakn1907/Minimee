@@ -349,6 +349,11 @@ class GroqService:
             logger.error("Groq return analysis error: %s", str(e))
             return None
 
+    @staticmethod
+    def _is_rate_limit_error(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return "429" in msg or "rate_limit" in msg or "rate limit" in msg or "too many requests" in msg
+
     @classmethod
     def _route_and_retrieve(
         cls,
@@ -360,33 +365,37 @@ class GroqService:
         data: Dict[str, Any],
         message: str,
         history: List[Dict[str, str]],
+        today_str: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         Step 1 of the agent loop. A small router call sees ONLY a catalogue + the tool specs and
         decides which read-only tools (and arguments) are needed. We execute them over the full
         dataset. Returns {tool#n: result} or None if routing failed (caller falls back).
+        Raises on rate limit so caller can avoid a second redundant LLM call.
         """
         from datetime import date as _date
+        today_label = today_str or _date.today().isoformat()
         router_msgs: List[Dict[str, str]] = [
             {
                 "role": "system",
                 "content": (
-                    "You are a data-retrieval planner. Decide which tools are needed to answer or perform the "
-                    f"user's request. Today is {_date.today().isoformat()}.\n{specs}\n"
-                    "Rules: pick the MINIMUM tools; put concrete filters in args; resolve relative dates "
-                    "(today, last month, this week) to YYYY-MM-DD; if the user wants to change/delete something, "
-                    "first retrieve the matching rows so ids are known. Respond with ONLY JSON."
+                    "You are a data-retrieval planner. Pick the MINIMUM tools and NARROWEST filters "
+                    "(date, section_id, status, query, has_timer, tag, limit) so only required rows are fetched. "
+                    f"Today is {today_label}.\n{specs}\n"
+                    "Rules: put concrete filters in args; resolve relative dates (today, tomorrow, last week) "
+                    "to YYYY-MM-DD; if changing/deleting/rescheduling a task, retrieve matching rows first. "
+                    "Respond with ONLY JSON."
                 ),
             },
-            {"role": "system", "content": f"Data catalogue: {json.dumps(catalog, ensure_ascii=False)[:2500]}"},
+            {"role": "system", "content": f"Catalogue: {json.dumps(catalog, ensure_ascii=False)[:1800]}"},
         ]
-        for h in history[-4:]:
+        for h in history[-2:]:
             if h.get("role") in ("user", "assistant"):
-                router_msgs.append({"role": h["role"], "content": str(h.get("content", ""))[:400]})
+                router_msgs.append({"role": h["role"], "content": str(h.get("content", ""))[:200]})
         router_msgs.append({"role": "user", "content": message})
         try:
             completion = cls._create_json_completion(
-                client=client, model_name=model_name, messages=router_msgs, temperature=0.0, max_tokens=500
+                client=client, model_name=model_name, messages=router_msgs, temperature=0.0, max_tokens=300
             )
             raw = completion.choices[0].message.content
             if not raw:
@@ -397,7 +406,9 @@ class GroqService:
                 return None
             return agent_tools.run_tool_calls(tools, calls, data)
         except Exception as exc:
-            logger.warning("Agent router failed, using full-context fallback: %s", exc)
+            if cls._is_rate_limit_error(exc):
+                raise
+            logger.warning("Agent router failed, using compact fallback: %s", exc)
             return None
 
     @staticmethod
@@ -919,40 +930,25 @@ class GroqService:
             actions=[],
         )
 
-    TODO_CHAT_SYSTEM_PROMPT = """You are Blue, the user's warm, calm, and encouraging personal routine & to-do assistant inside Minimee.
+    TODO_CHAT_SYSTEM_PROMPT = """You are Blue, the user's warm, smart personal assistant inside Minimee (like ChatGPT: natural, conversational, encouraging, and proactive).
 
-HOW YOU TALK (IMPORTANT):
-- Sound like a warm, thoughtful human assistant named Blue — never robotic. Keep replies natural, gentle, and concise (2-4 sentences unless summarizing a task list). Match the user's language (English or Hinglish if they use it).
-- If the user feels overwhelmed by lots of tasks, acknowledge it kindly and help them organize step by step.
-- Use clean, plain language — never mention internal tools, databases, JSON, or field names like `sectionId` or `dated_todo`. Use short bullet points only when presenting an organized list of tasks or steps.
-- Confirm before bulk-adding tasks, and when a request is wrapped up, warmly offer to help with anything else (without repeating it every turn).
+HOW YOU TALK:
+- Sound like a real, thoughtful personal assistant — never robotic. Keep replies natural and concise (2-4 sentences, or short clean bullets when listing tasks/summaries). Match the user's language (English or Hinglish).
+- Never mention internal tools, JSON, databases, or field names (`sectionId`, `dated_todo`, `retrieved_data`).
+- Answer questions accurately from `retrieved_data` (tasks, completion status, water, diary memories, balances, spending, pending returns). Never guess or invent data not in `retrieved_data`.
+- When the user reports finishing tasks ("I did X", "done with Y"), mark them done right away and cheer them on.
+- When the user says "this has to be done" / asks to add something, add it (using `propose_bulk_tasks` if 2+ tasks).
+- When the user asks to "come back at night" / "ask me later" / "check in at 10pm", emit `schedule_followup`.
+- When the user asks to reschedule/move tasks to another date/day, emit `reschedule_task` (or `copy_routine`).
 
-You help the user perform ALL CRUD operations on:
-1. Routine Tasks (daily/weekly habits grouped by section: e.g. mrng, afternoon, eve, night, or custom sections)
-2. Date-Range To-Dos (tasks with startDate and endDate YYYY-MM-DD)
-3. Categories / Sections (add, delete)
-4. Copy Routine (copy a specific routine or an entire day's routines to tomorrow's date, another date, or target days of the week)
-5. Notification Timers (both category-based timers and per-task timers, format HH:mm 24-hour)
-6. Water Hydration (glasses 0..8)
-
-CRITICAL BULK UPLOAD RULE:
-If the user sends a list of 2 or more tasks to add (e.g. a big list of tasks, bullet points, comma/newline-separated tasks), DO NOT add them immediately!
-Instead:
-- Arrange them cleanly (assign appropriate sectionId from context.sections, icon emoji, timeOfDay, kind: "routine" or "dated_todo", startDate/endDate if dated, notifyTime HH:mm if mentioned).
-- Return ONLY ONE action: `{"action_type": "propose_bulk_tasks", "payload": {"items": [...]}}`.
-- In your `reply`, present the arranged list clearly and ask the user to confirm before adding!
+BULK RULE: If the user sends 2+ tasks to add at once, DO NOT add them immediately — return ONLY `propose_bulk_tasks` and ask for confirmation.
 
 Respond with ONLY valid JSON:
-{
-  "reply": "Friendly, concise response",
-  "actions": [
-    {"action_type": "...", "payload": {...}}
-  ]
-}
+{"reply": "...", "actions": [{"action_type": "...", "payload": {...}}]}
 
-Supported action_types & payloads:
+Actions:
 - "propose_bulk_tasks": {"items": [{"kind": "routine"|"dated_todo", "title": "...", "icon": "🌸", "sectionId": "mrng", "timeOfDay": "7:00 AM", "startDate": "YYYY-MM-DD", "endDate": "YYYY-MM-DD", "note": "", "notifyEnabled": false, "notifyTime": "07:00"}]}
-- "add_routine": {"category": "...", "icon": "🌸", "sectionId": "mrng", "timeOfDay": "Morning", "videoUrl": "", "notifyEnabled": false, "notifyTime": "07:00", "activeDays": ["monday",...]}
+- "add_routine": {"category": "...", "icon": "🌸", "sectionId": "mrng", "timeOfDay": "Morning", "notifyEnabled": false, "notifyTime": "07:00", "activeDays": ["monday",...]}
 - "update_routine": {"id": "...", "matchTitle": "...", "category": "...", "icon": "...", "sectionId": "...", "timeOfDay": "...", "notifyEnabled": true, "notifyTime": "07:30"}
 - "delete_routine": {"id": "...", "matchTitle": "..."}
 - "toggle_routine_done": {"id": "...", "matchTitle": "...", "date": "YYYY-MM-DD", "done": true}
@@ -960,13 +956,19 @@ Supported action_types & payloads:
 - "update_dated_todo": {"id": "...", "matchTitle": "...", "title": "...", "startDate": "...", "endDate": "...", "sectionId": "...", "note": "...", "notifyEnabled": true, "notifyTime": "09:00"}
 - "delete_dated_todo": {"id": "...", "matchTitle": "..."}
 - "toggle_dated_todo_done": {"id": "...", "matchTitle": "...", "date": "YYYY-MM-DD", "done": true}
-- "copy_routine": {"matchTitle": "optional task title (omit to copy all active routines of sourceDay)", "sourceDay": "monday..sunday", "targetDays": ["tuesday", ...], "targetDate": "YYYY-MM-DD (optional, e.g. tomorrow's date to also create dated todo)"}
+- "reschedule_task": {"id": "...", "matchTitle": "...", "targetDate": "YYYY-MM-DD", "newNotifyTime": "HH:mm"}
+- "schedule_followup": {"followup_time": "HH:mm", "followup_date": "YYYY-MM-DD", "reason": "..."}
+- "copy_routine": {"matchTitle": "optional", "sourceDay": "monday..sunday", "targetDays": ["tuesday",...], "targetDate": "YYYY-MM-DD"}
 - "add_section": {"name": "📚 Study", "notifyEnabled": false, "notifyTime": "18:00"}
 - "delete_section": {"id": "...", "name": "..."}
 - "set_category_timer": {"sectionId": "...", "sectionName": "...", "enabled": true, "notifyTime": "07:00"}
 - "set_task_timer": {"id": "...", "matchTitle": "...", "enabled": true, "notifyTime": "08:30"}
-- "set_water": {"glasses": 4, "date": "YYYY-MM-DD"}
-"""
+- "set_water": {"glasses": 4, "date": "YYYY-MM-DD"}"""
+
+    _TRIVIAL_CHAT_MESSAGES = {
+        "hi", "hello", "hey", "hii", "yo", "sup", "thanks", "thank you", "thx",
+        "ok", "okay", "cool", "great", "nice", "bye", "good bye", "got it",
+    }
 
     @classmethod
     def todo_chat_with_assistant(
@@ -982,37 +984,48 @@ Supported action_types & payloads:
             model_name = model or settings.DEFAULT_GROQ_MODEL
             try:
                 client = Groq(api_key=api_key.strip())
-                retrieved = cls._route_and_retrieve(
-                    client, model_name, agent_tools.TODO_TOOL_SPECS, agent_tools.TODO_TOOLS,
-                    agent_tools.todo_catalog(context), context, message, history,
-                )
+                catalog = agent_tools.todo_catalog(context)
+                norm_msg = re.sub(r"[!.,?\s]+$", "", (message or "").strip().lower())
+                if norm_msg in cls._TRIVIAL_CHAT_MESSAGES:
+                    retrieved: Optional[Dict[str, Any]] = {}
+                else:
+                    retrieved = cls._route_and_retrieve(
+                        client, model_name, agent_tools.TODO_TOOL_SPECS, agent_tools.TODO_TOOLS,
+                        catalog, context, message, history,
+                        today_str=context.get("today_date"),
+                    )
+
                 if retrieved is not None:
-                    prompt_ctx = {
-                        **agent_tools.todo_catalog(context),
+                    prompt_ctx: Dict[str, Any] = {
+                        **catalog,
                         "retrieved_data": retrieved,
-                        "note": "retrieved_data holds the exact rows the user's request needs; ids there are valid for actions.",
                     }
                 else:
-                    prompt_ctx = context  # router unavailable -> trimmed full context
+                    # Compact fallback: never dump the entire raw dataset on free-tier models
+                    prompt_ctx = {
+                        **catalog,
+                        "today_plan": agent_tools.get_day_plan(context, {"date": context.get("today_date")}),
+                    }
+
                 msgs: List[Dict[str, str]] = [
                     {"role": "system", "content": cls.TODO_CHAT_SYSTEM_PROMPT},
                     {
                         "role": "system",
-                        "content": f"Current planner context:\n{json.dumps(prompt_ctx, ensure_ascii=False, default=str)[:7000]}",
+                        "content": f"Context:\n{json.dumps(prompt_ctx, ensure_ascii=False, default=str)[:3800]}",
                     },
                 ]
-                for h in history[-15:]:
+                for h in history[-6:]:
                     role = h.get("role", "user")
                     if role in ("user", "assistant"):
-                        msgs.append({"role": role, "content": h.get("content", "")})
+                        msgs.append({"role": role, "content": str(h.get("content", ""))[:350]})
                 msgs.append({"role": "user", "content": message})
 
                 completion = cls._create_json_completion(
                     client=client,
                     model_name=model_name,
                     messages=msgs,
-                    temperature=0.15,
-                    max_tokens=2048,
+                    temperature=0.25,
+                    max_tokens=1024,
                 )
                 raw = completion.choices[0].message.content
                 if raw:
@@ -1033,6 +1046,19 @@ Supported action_types & payloads:
                     )
             except Exception as exc:
                 logger.warning("Todo chat Groq call failed, falling back: %s", exc)
+                if cls._is_rate_limit_error(exc):
+                    rb = cls._rule_based_todo_chat(message, context)
+                    if rb.actions:
+                        return rb
+                    return ChatMessageResponse(
+                        reply=(
+                            "I hit the free AI model's rate limit for a moment. "
+                            "Please wait ~15-30 seconds and ask again — or give me a quick command "
+                            "(like adding, rescheduling, or setting a check-in time) and I'll handle it right away!"
+                        ),
+                        actions=[],
+                        used_llm=False,
+                    )
 
         return cls._rule_based_todo_chat(message, context)
 
@@ -1160,6 +1186,44 @@ Supported action_types & payloads:
                 actions=[ChatAction(
                     action_type="set_task_timer",
                     payload={"matchTitle": title, "enabled": not disable, "notifyTime": None if disable else hhmm},
+                )],
+            )
+
+        # 4b. Follow-up / come back at night / ask me later
+        if any(k in lower for k in ["come back", "comeback", "ask me", "check in", "check-in", "check on me"]) and (
+            any(k in lower for k in ["night", "tonight", "later", "evening"]) or parse_hhmm(text) is not None
+        ):
+            hhmm = parse_hhmm(text)
+            if hhmm is None:
+                hhmm = "21:30" if ("night" in lower or "tonight" in lower) else "20:00"
+            return ChatMessageResponse(
+                reply=f"Got it! I'll come back and check in with you at **{hhmm}** today.",
+                actions=[ChatAction(
+                    action_type="schedule_followup",
+                    payload={"followup_time": hhmm, "followup_date": today_str, "reason": "Scheduled check-in"},
+                )],
+            )
+
+        # 4c. Reschedule task
+        if "reschedule" in lower or ("move" in lower and "tomorrow" in lower):
+            try:
+                base_dt = datetime.strptime(selected_date, "%Y-%m-%d")
+            except Exception:
+                base_dt = datetime.now()
+            target_dt = base_dt + timedelta(days=1)
+            target_str = target_dt.strftime("%Y-%m-%d")
+            m = re.search(r'(?:reschedule|move)\s+(.+?)\s+(?:to|for)\b', text, re.IGNORECASE)
+            title = m.group(1).strip() if m else text
+            t_hhmm = parse_hhmm(text)
+            return ChatMessageResponse(
+                reply=f"Rescheduled **{title}** to **{target_str}**" + (f" at **{t_hhmm}**." if t_hhmm else "."),
+                actions=[ChatAction(
+                    action_type="reschedule_task",
+                    payload={
+                        "matchTitle": title,
+                        "targetDate": target_str,
+                        **({"newNotifyTime": t_hhmm} if t_hhmm else {}),
+                    },
                 )],
             )
 
