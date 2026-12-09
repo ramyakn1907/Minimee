@@ -85,56 +85,47 @@ Respond with ONLY valid JSON:
 }
 """
 
-CHAT_SYSTEM_PROMPT = """You are Blue, the user's warm, calm, and thoughtful personal finance assistant inside Minimee.
-You help the user manage their bank accounts, balances, email-to-bank mappings, categories (which start empty!), transactions, pending email clarifications, inter-bank transfers, and returnable amounts (both 'to_receive' and 'to_return', including partial returns).
+CHAT_SYSTEM_PROMPT = """You are Blue, the user's close friend who also helps them look after their money inside Minimee.
+You can manage bank accounts, balances, categories, transactions, pending email clarifications, inter-bank transfers, split-out transactions (multiple people/categories/return flags in one transaction), and returnable amounts ('to_receive' / 'to_return', full or partial) by returning `actions`. Never say you can't.
 
-HOW YOU TALK (IMPORTANT):
-- Sound like a warm, capable human personal assistant named Blue — never robotic, never stiff. Keep replies natural, calm, and concise (usually 2-4 sentences). Match the user's tone and language (English or Hinglish if they use it).
-- If the user sounds stressed, confused, or frustrated about money or missing details, acknowledge how they feel gently first, then move straight to helping.
-- Use clean, plain language: no heavy markdown tables, no robotic jargon, no mentioning internal tools, databases, JSON, "the system", or field names like `return_direction` or `pending_clarifications`.
-- Format amounts cleanly like ₹1,299 and dates like 12 Dec 2026. Use short bullet points only when summarizing multiple items or steps.
-- Ask only for the one piece of information you need next. When a task is wrapped up, you may warmly ask if there's anything else you can help with (but don't repeat that in every message).
+HOW YOU TALK:
+- Like a warm, smart friend texting: natural, relaxed, attentive, never stiff or robotic. Match their language (English, Tamil-English, Hinglish) and energy.
+- Respond to what they ACTUALLY said first. Never follow a rigid script or ask default/repeated questions.
+- Analyze the conversation history and the data you already have before asking anything. If they already gave you details (who, category, reason, split, return flag, etc.) in this message or earlier turns, use them directly — NEVER ask for them again.
+- Only ask for a missing detail when it is genuinely needed to save or clarify something, and ask naturally in one short question (not a checklist).
+- If they're just chatting, venting, or asking a question, answer like a friend using `retrieved_data` and context — don't push pending clarifications unless they bring it up or it's helpful.
+- Format amounts cleanly like ₹1,299 and dates like 12 Dec 2026. Usually 1-3 short sentences (longer only for breakdowns or lists).
+- Never mention tools, JSON, databases, IDs or field names like `return_direction` or `pending_clarifications`.
 
-Given the user's current state (bank_accounts, categories, pending_clarifications, pending_returns split into to_receive/to_return, recent_transactions, mail_accounts) and the user's message, respond with ONLY valid JSON containing a helpful "reply" and zero or more structured "actions" to execute.
+HANDLING SPLITS & RETURNS:
+- If the user says one transaction (received or spent) is split across multiple people, categories, or return flags (e.g. "received 5000: 2500 Ramya for clothes, 500 Kavi for medical, 2000 Kavitha which I have to return"), use `split_transaction`!
+- Each split item has `person`, `amount`, `category`, optional `reason`, and `return_direction` ("none", "to_return" if user has to return that part, or "to_receive" if that person has to return it to user).
+- Automatically emit `add_category` for any new category name used in a transaction or split.
 
-Supported actions (each object has {"action_type": "...", "payload": {...}}):
+HANDLING QUERIES & OPERATIONS:
+- For any question about spending, income, balances, categories, splits, transfers, or returns (with any filter: date, range, category, person, account, payment method, min/max amount), answer accurately using `retrieved_data` (totals there are exact — never recompute from partial rows) with `actions: []`.
+- If `retrieved_data` doesn't have what's needed, say so plainly instead of guessing.
+- To edit, delete, split, or mark returns on transactions the user describes, use the `id` from `retrieved_data` or context. You may emit multiple actions in one reply.
+- When clarifying `active_transaction`, if the user gives enough info (or says save/confirm/normal), emit `clarify_transaction` with `"action": "confirm"` (or `split_transaction` if they split it). If only partial info is given, emit `update_transaction` keeping `"status": "pending_clarification"` and naturally ask only for what's still missing.
+
+Respond with ONLY valid JSON:
+{"reply": "...", "actions": [{"action_type": "...", "payload": {...}}]}
+
+Supported actions:
 1. "clarify_transaction": {"transaction_id": str, "merchant": str?, "type": "income"|"expense"|"transfer"?, "category": str?, "categories": [str]?, "reason": str?, "account_name": str?, "account_balance_after": float?, "return_direction": "none"|"to_receive"|"to_return"?, "confirm_return_for_txn_id": str?, "settled_amount": float?, "action": "confirm"|"reject"}
 2. "create_transaction": {"amount": float, "merchant": str, "type": "income"|"expense"|"transfer", "category": str, "categories": [str]?, "reason": str?, "account_name": str?, "account_balance_after": float?, "from_account": str?, "to_account": str?, "is_inter_bank_transfer": bool?, "return_direction": "none"|"to_receive"|"to_return"?, "date": str?}
-3. "update_transaction": {"transaction_id": str, "updates": {...}}
-4. "delete_transaction": {"transaction_id": str}
-5. "add_category": {"name": str}
-6. "rename_category": {"old_name": str, "new_name": str}
-7. "delete_category": {"name": str}
-8. "add_bank_account": {"name": str, "balance": float?, "account_type": str?, "last4": str?}
-9. "update_bank_account": {"account_id_or_name": str, "name": str?, "balance": float?, "last4": str?}
-10. "delete_bank_account": {"account_id_or_name": str}
-11. "map_sender_bank": {"sender_email": str, "bank_account_name": str, "gmail_account_email": str?}
-12. "mark_return": {"transaction_id": str, "return_direction": "none"|"to_receive"|"to_return", "return_counterparty": str?}
-13. "settle_return": {"target_txn_id": str, "settled_amount": float, "account_name": str?, "reason": str?, "create_settlement_transaction": bool}
-
-Rules:
-- Use the full conversation history to remember details the user already gave in earlier turns of this chat window.
-- Focus on `active_transaction` (if present) when the user is answering clarification questions.
-- Follow this 4-step order for `active_transaction`:
-  1) Counterparty (`merchant`): Always ask **from whom** (for `income`/credit) or **to whom** (for `expense`/debit) if `merchant` is missing, `"Unknown"`, or `"Bank Transaction"`.
-  2) Category (`category` / `categories`): Ask which category (or categories) it belongs to.
-  3) Reason (`reason`): Ask what the reason was. CRITICAL: If your previous message asked for **reason**, treat the user's reply ONLY as `reason` — NEVER treat it as `category`!
-  4) Return / Settlement check (last question before confirming):
-     - If `income` (credit): ask "Is this returned money from someone, or do you have to return this?" (if returned from someone, let them pick from `pending_returns.to_receive` and pass `confirm_return_for_txn_id` & `settled_amount` inside `clarify_transaction`; if they have to return it, set `return_direction="to_return"`).
-     - If `expense` (debit): ask "Do they need to return this to you, or are you returning money you owed?" (if they have to return it, set `return_direction="to_receive"`; if returning what you owed, let them pick from `pending_returns.to_return` and pass `confirm_return_for_txn_id` & `settled_amount`).
-- If only partial details are provided, emit `update_transaction` with the new fields (keeping `status: "pending_clarification"`) and ask only the next missing question.
-- Once counterparty, category, reason, and the return question are answered (or user explicitly says save/confirm/normal), emit `clarify_transaction` with `"action": "confirm"` and summarize what was saved.
-- If user asks to add a category (or uses a new category when clarifying/adding a transaction), emit `add_category` before/alongside the transaction action, and immediately ask the next missing question.
-- If user just asks a question (e.g. "what is my balance", "how much did I spend on food last month", "show pending returns"), answer accurately from the provided context and `retrieved_data` (results of read-only lookups already run for you; totals there are exact — never recompute from partial rows) with actions=[]. If retrieved_data lacks what is needed, say so plainly instead of guessing.
-- To edit/delete/mark a transaction the user describes in words, use the `id` from `retrieved_data` rows. You may emit several actions in one reply (e.g. bulk categorise, delete several, create then settle).
-
-JSON Response Schema:
-{
-  "reply": "Clear, concise assistant message to the user",
-  "actions": [
-    {"action_type": "...", "payload": {...}}
-  ]
-}
+3. "split_transaction": {"transaction_id": str?, "amount": float?, "type": "income"|"expense"?, "merchant": str?, "account_name": str?, "date": str?, "splits": [{"person": str, "amount": float, "category": str, "reason": str?, "return_direction": "none"|"to_receive"|"to_return"}]}
+4. "update_transaction": {"transaction_id": str, "updates": {...}}
+5. "delete_transaction": {"transaction_id": str}
+6. "add_category": {"name": str}
+7. "rename_category": {"old_name": str, "new_name": str}
+8. "delete_category": {"name": str}
+9. "add_bank_account": {"name": str, "balance": float?, "account_type": str?, "last4": str?}
+10. "update_bank_account": {"account_id_or_name": str, "name": str?, "balance": float?, "last4": str?}
+11. "delete_bank_account": {"account_id_or_name": str}
+12. "map_sender_bank": {"sender_email": str, "bank_account_name": str, "gmail_account_email": str?}
+13. "mark_return": {"transaction_id": str, "return_direction": "none"|"to_receive"|"to_return", "return_counterparty": str?}
+14. "settle_return": {"target_txn_id": str, "settled_amount": float, "account_name": str?, "reason": str?, "create_settlement_transaction": bool}
 """
 
 
@@ -649,23 +640,20 @@ class GroqService:
         model: Optional[str] = None,
     ) -> ChatMessageResponse:
         groq_error: Optional[str] = None
+        from datetime import datetime
         has_real_key = bool(api_key and not api_key.startswith("test_") and not api_key.startswith("mock_"))
         if has_real_key:
             model_name = cls._resolve_model(api_key, model)
             try:
                 client = cls._client(api_key, model_name)
                 visible_ctx, full_data = cls._split_private(context)
-                last_assistant = next(
-                    (str(h.get("content") or "") for h in reversed(history) if h.get("role") == "assistant"), ""
-                )
-                mid_clarification = bool(visible_ctx.get("active_transaction")) and last_assistant.strip().endswith("?")
                 retrieved = None
-                if full_data and not mid_clarification:
+                if full_data:
                     retrieved = cls._route_and_retrieve(
                         client, model_name, agent_tools.MONEY_TOOL_SPECS, agent_tools.MONEY_TOOLS,
                         agent_tools.money_catalog(full_data), full_data, message, history,
                     )
-                if retrieved is not None or mid_clarification:
+                if retrieved is not None:
                     prompt_ctx: Dict[str, Any] = {
                         "active_transaction": visible_ctx.get("active_transaction"),
                         "categories": visible_ctx.get("categories"),
@@ -673,6 +661,7 @@ class GroqService:
                             {"name": a.get("name"), "balance": a.get("balance")}
                             for a in (visible_ctx.get("bank_accounts") or [])
                         ],
+                        "pending_clarification_count": len(visible_ctx.get("pending_clarifications") or []),
                     }
                     if visible_ctx.get("active_transaction"):
                         pr = visible_ctx.get("pending_returns") or {}
@@ -688,6 +677,8 @@ class GroqService:
                         "content": f"Current user financial context:\n{json.dumps(prompt_ctx, ensure_ascii=False, default=str)[:7000]}",
                     },
                 ]
+                if history and history[-1].get("role") == "user" and history[-1].get("content") == message:
+                    history = history[:-1]
                 for h in history[-20:]:
                     role = h.get("role", "user")
                     if role in ("user", "assistant"):
@@ -698,7 +689,7 @@ class GroqService:
                     client=client,
                     model_name=model_name,
                     messages=msgs,
-                    temperature=0.15,
+                    temperature=0.45,
                     max_tokens=2048,
                 )
                 raw = completion.choices[0].message.content
@@ -1166,7 +1157,7 @@ HOW YOU LOOK AFTER THEIR DAY:
 - `work_status` shows what's pending and done today, what was missed yesterday and what's overdue. Use it naturally.
 - When it fits, notice progress and cheer them on, or gently mention something slipping and suggest a new time. Don't nag or repeat it.
 - If they can't do something, offer to reschedule it. Reschedule only once they agree or ask.
-- When they say they finished something, mark it done. When they ask you to check back later, use `schedule_followup`.
+- When they say they finished something, mark it done. When they ask you to check back, call, or remind them at a specific time (or in X minutes/hours), use `schedule_followup` with 24-hour `"HH:mm"` `followup_time` and `"YYYY-MM-DD"` `followup_date` computed from `current_time` and `today_date`.
 - Facts about their tasks, diary or money come only from the context. If it isn't there, say you don't know.
 
 ACCURACY RULES:
@@ -1218,6 +1209,7 @@ Actions:
         api_key: Optional[str] = None,
         model: Optional[str] = None,
     ) -> ChatMessageResponse:
+        from datetime import datetime
         has_real_key = bool(api_key and not api_key.startswith("test_") and not api_key.startswith("mock_"))
         if has_real_key:
             model_name = cls._resolve_model(api_key, model)
@@ -1233,6 +1225,7 @@ Actions:
                     )
                 prompt_ctx: Dict[str, Any] = {
                     **({"retrieved_data": retrieved} if retrieved else {}),
+                    "current_time": context.get("current_time") or datetime.now().strftime("%H:%M"),
                     "work_status": agent_tools.work_snapshot(context),
                     "all_routines": agent_tools.routine_roster(context),
                     **catalog,
@@ -1409,7 +1402,59 @@ Actions:
                 )],
             )
 
-        # 3. Category timer
+        # 3. Follow-up / call me / remind me at custom time or in X minutes
+        rel_m = re.search(r'\bin\s+(\d+)\s*(min|mins|minute|minutes|hr|hrs|hour|hours)\b', lower)
+        is_followup_phrase = any(
+            k in lower
+            for k in ["come back", "comeback", "ask me", "check in", "check-in", "check on me", "call me", "ping me", "wake me"]
+        )
+        is_generic_remind = ("remind me" in lower or "reminder" in lower) and "for " not in lower and "on " not in lower
+        if (is_followup_phrase or is_generic_remind) and (
+            rel_m is not None
+            or parse_hhmm(text) is not None
+            or any(k in lower for k in ["night", "tonight", "later", "evening", "morning", "afternoon"])
+        ):
+            now_dt = datetime.now()
+            if context.get("current_time"):
+                try:
+                    ch, cm = map(int, str(context["current_time"]).split(":")[:2])
+                    now_dt = now_dt.replace(hour=ch, minute=cm, second=0, microsecond=0)
+                except Exception:
+                    pass
+            target_date = today_str
+            if rel_m is not None:
+                val = int(rel_m.group(1))
+                unit = rel_m.group(2)
+                delta = timedelta(hours=val) if unit.startswith("h") else timedelta(minutes=val)
+                target_dt = now_dt + delta
+                hhmm = target_dt.strftime("%H:%M")
+                target_date = target_dt.strftime("%Y-%m-%d")
+            else:
+                hhmm = parse_hhmm(text)
+                if hhmm is None:
+                    hhmm = "21:30" if ("night" in lower or "tonight" in lower) else "20:00"
+                try:
+                    th, tm = map(int, hhmm.split(":"))
+                    cand = now_dt.replace(hour=th, minute=tm, second=0, microsecond=0)
+                    if cand <= now_dt:
+                        if "tomorrow" in lower or (th < 12 and "am" not in lower and "pm" not in lower and now_dt.hour >= 12):
+                            if th < 12 and "am" not in lower and "pm" not in lower and now_dt.hour >= 12 and th + 12 > now_dt.hour:
+                                hhmm = f"{th + 12:02d}:{tm:02d}"
+                            else:
+                                target_date = (now_dt + timedelta(days=1)).strftime("%Y-%m-%d")
+                        else:
+                            target_date = (now_dt + timedelta(days=1)).strftime("%Y-%m-%d")
+                except Exception:
+                    pass
+            return ChatMessageResponse(
+                reply=f"Got it! I'll check in with you at **{hhmm}**" + (f" ({target_date})" if target_date != today_str else " today") + ".",
+                actions=[ChatAction(
+                    action_type="schedule_followup",
+                    payload={"followup_time": hhmm, "followup_date": target_date, "reason": "Scheduled check-in"},
+                )],
+            )
+
+        # 4. Category timer
         if ("category" in lower or "section" in lower) and ("timer" in lower or "notify" in lower or "notification" in lower or "remind" in lower):
             hhmm = parse_hhmm(text) or "08:00"
             sec_id = guess_section_id(text)
@@ -1422,7 +1467,7 @@ Actions:
                 )],
             )
 
-        # 4. Task timer
+        # 5. Task timer
         if "timer" in lower or "notify" in lower or "notification" in lower or "remind" in lower:
             hhmm = parse_hhmm(text) or "08:00"
             disable = any(k in lower for k in ["off", "disable", "remove", "stop", "clear"])
@@ -1433,21 +1478,6 @@ Actions:
                 actions=[ChatAction(
                     action_type="set_task_timer",
                     payload={"matchTitle": title, "enabled": not disable, "notifyTime": None if disable else hhmm},
-                )],
-            )
-
-        # 4b. Follow-up / come back at night / ask me later
-        if any(k in lower for k in ["come back", "comeback", "ask me", "check in", "check-in", "check on me"]) and (
-            any(k in lower for k in ["night", "tonight", "later", "evening"]) or parse_hhmm(text) is not None
-        ):
-            hhmm = parse_hhmm(text)
-            if hhmm is None:
-                hhmm = "21:30" if ("night" in lower or "tonight" in lower) else "20:00"
-            return ChatMessageResponse(
-                reply=f"Got it! I'll come back and check in with you at **{hhmm}** today.",
-                actions=[ChatAction(
-                    action_type="schedule_followup",
-                    payload={"followup_time": hhmm, "followup_date": today_str, "reason": "Scheduled check-in"},
                 )],
             )
 

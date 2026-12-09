@@ -447,6 +447,11 @@ class FinanceApiService {
       _db.saveTodoChatHistory(messages);
   Future<void> clearTodoChatHistory() => _db.clearTodoChatHistory();
 
+  Future<List<Map<String, String>>> getMoneyChatHistory() => _db.getMoneyChatHistory();
+  Future<void> saveMoneyChatHistory(List<Map<String, String>> messages) =>
+      _db.saveMoneyChatHistory(messages);
+  Future<void> clearMoneyChatHistory() => _db.clearMoneyChatHistory();
+
   Future<Map<String, dynamic>> sendTodoChatMessage(
     String message,
     List<Map<String, String>> history, {
@@ -482,6 +487,7 @@ class FinanceApiService {
           'selected_date': selectedDate,
           'today_date': todayStr,
           'current_day': currentDay,
+          'current_time': DateFormat('HH:mm').format(DateTime.now()),
           'groq_api_key': groqKey.isEmpty ? null : groqKey,
           'groq_model': groqModel.isEmpty ? null : groqModel,
         }),
@@ -935,18 +941,24 @@ class FinanceApiService {
         final timeStr = (p['followup_time'] ?? '21:30').toString().trim();
         final dateStr = (p['followup_date'] ?? todayStr).toString().trim();
         final reason = (p['reason'] ?? 'Night check-in').toString().trim();
-        final parts = timeStr.split(':');
-        final base = DateTime.tryParse(dateStr) ?? DateTime.now();
-        final h = parts.isNotEmpty ? (int.tryParse(parts[0]) ?? 21) : 21;
-        final m = parts.length > 1 ? (int.tryParse(parts[1]) ?? 30) : 30;
-        var scheduled = DateTime(base.year, base.month, base.day, h, m);
-        if (scheduled.isBefore(DateTime.now()) && p['followup_date'] == null) {
+        final tm = RegExp(r'^(\d{1,2}):(\d{2})\s*(am|pm)?$', caseSensitive: false).firstMatch(timeStr);
+        var h = tm != null ? (int.tryParse(tm.group(1)!) ?? 21) : 21;
+        final m = tm != null ? (int.tryParse(tm.group(2)!) ?? 30) : 30;
+        final ampm = tm?.group(3)?.toLowerCase();
+        if (ampm == 'pm' && h < 12) h += 12;
+        if (ampm == 'am' && h == 12) h = 0;
+        final now = DateTime.now();
+        final base = DateTime.tryParse(dateStr) ?? now;
+        var scheduled = DateTime(base.year, base.month, base.day, h.clamp(0, 23), m.clamp(0, 59));
+        if (scheduled.isBefore(now.subtract(const Duration(minutes: 1))) && p['followup_date'] == null) {
           scheduled = scheduled.add(const Duration(days: 1));
         }
         await _db.updateAssistantState({
           'followup_at': scheduled.toIso8601String(),
           'followup_reason': reason,
         });
+        await NotificationService.instance.syncScheduledReminders();
+        await NotificationService.instance.scheduleInAppFollowupCheck();
         applied++;
       }
     }
@@ -1070,8 +1082,15 @@ class FinanceApiService {
           totalIncome += t.amount;
         } else {
           totalExpenses += t.amount;
-          final catLabel = t.category.isEmpty ? 'Uncategorized' : t.category;
-          categorySpending[catLabel] = (categorySpending[catLabel] ?? 0.0) + t.amount;
+          if (t.splits.isNotEmpty) {
+            for (final sp in t.splits) {
+              final spCat = sp.category.trim().isEmpty ? 'Uncategorized' : sp.category.trim();
+              categorySpending[spCat] = (categorySpending[spCat] ?? 0.0) + sp.amount;
+            }
+          } else {
+            final catLabel = t.category.isEmpty ? 'Uncategorized' : t.category;
+            categorySpending[catLabel] = (categorySpending[catLabel] ?? 0.0) + t.amount;
+          }
           final dayLabel = t.date.length >= 10 ? t.date.substring(5, 10) : t.date;
           dailyTrend[dayLabel] = (dailyTrend[dayLabel] ?? 0.0) + t.amount;
         }
@@ -1329,7 +1348,15 @@ class FinanceApiService {
       'return_counterparty': data['return_counterparty'] ?? data['merchant'],
       'repayment_for_txn_id': data['repayment_for_txn_id'],
       'linked_return_txn_ids': data['linked_return_txn_ids'] ?? const [],
+      'splits': data['splits'] ?? const [],
     };
+    if (newItem['splits'] is List) {
+      for (final sp in (newItem['splits'] as List)) {
+        if (sp is Map && sp['category'] != null && sp['category'].toString().trim().isNotEmpty) {
+          await _db.addCategory(sp['category'].toString().trim());
+        }
+      }
+    }
 
     final bals = await _applyBalanceEffect(newItem);
     newItem['account_balance_after'] = bals['account_balance_after'];
@@ -1360,11 +1387,47 @@ class FinanceApiService {
     if (data['category'] != null && data['category'].toString().trim().isNotEmpty) {
       await _db.addCategory(data['category'].toString().trim());
     }
+    if (data['splits'] is List) {
+      for (final sp in (data['splits'] as List)) {
+        if (sp is Map && sp['category'] != null && sp['category'].toString().trim().isNotEmpty) {
+          await _db.addCategory(sp['category'].toString().trim());
+        }
+      }
+    }
     if (data['account_name'] != null && data['account_name'].toString().trim().isNotEmpty) {
       await _db.ensureBankAccount(data['account_name'].toString().trim());
     }
 
+    final oldTxn = Map<String, dynamic>.from(raw[idx]);
+    final wasConfirmed = (oldTxn['status'] ?? 'confirmed') == 'confirmed';
+    final balanceRelevantChanged = data.containsKey('amount') ||
+        data.containsKey('type') ||
+        data.containsKey('account_name') ||
+        data.containsKey('from_account') ||
+        data.containsKey('to_account') ||
+        data.containsKey('is_inter_bank_transfer');
+
+    if (wasConfirmed && balanceRelevantChanged && data['account_balance_after'] == null) {
+      final rev = Map<String, dynamic>.from(oldTxn)..['account_balance_after'] = null;
+      final oldType = (oldTxn['type'] ?? 'expense').toString().toLowerCase();
+      if (oldTxn['is_inter_bank_transfer'] == true || oldType == 'transfer') {
+        rev['from_account'] = oldTxn['to_account'];
+        rev['to_account'] = oldTxn['from_account'] ?? oldTxn['account_name'];
+        rev['account_name'] = oldTxn['to_account'];
+      } else {
+        rev['type'] = oldType == 'income' ? 'expense' : 'income';
+      }
+      await _applyBalanceEffect(rev);
+    }
+
     raw[idx].addAll(data);
+
+    if (wasConfirmed && balanceRelevantChanged && data['account_balance_after'] == null) {
+      final updatedForBal = Map<String, dynamic>.from(raw[idx])..['account_balance_after'] = null;
+      final bals = await _applyBalanceEffect(updatedForBal);
+      raw[idx]['account_balance_after'] = bals['account_balance_after'];
+      raw[idx]['total_balance_after'] = bals['total_balance_after'];
+    }
 
     if (data['return_direction'] == 'to_receive' || data['return_direction'] == 'to_return') {
       if ((raw[idx]['return_status'] ?? 'none') == 'none') {
@@ -1488,10 +1551,50 @@ class FinanceApiService {
   Future<Map<String, List<TransactionModel>>> getPendingReturnsSplit() async {
     final raw = await _db.getTransactionsRaw();
     final all = raw.map((e) => TransactionModel.fromJson(e)).toList();
-    return {
-      'to_receive': all.where((t) => t.isReturnPending && t.returnDirection == 'to_receive').toList(),
-      'to_return': all.where((t) => t.isReturnPending && t.returnDirection == 'to_return').toList(),
-    };
+    final toReceive = <TransactionModel>[];
+    final toReturn = <TransactionModel>[];
+
+    for (final t in all) {
+      if (t.status == 'rejected') continue;
+      if (t.splits.isNotEmpty) {
+        for (var i = 0; i < t.splits.length; i++) {
+          final sp = t.splits[i];
+          if (!sp.isReturnPending) continue;
+          final virtual = TransactionModel(
+            id: '${t.id}::split::$i',
+            date: t.date,
+            time: t.time,
+            amount: sp.amount,
+            currency: t.currency,
+            merchant: sp.person,
+            type: t.type,
+            category: sp.category.isNotEmpty ? sp.category : t.category,
+            categories: sp.category.isNotEmpty ? [sp.category] : t.allCategories,
+            paymentMethod: t.paymentMethod,
+            accountName: t.accountName,
+            reason: sp.reason ?? t.reason,
+            status: t.status,
+            returnDirection: sp.returnDirection,
+            returnStatus: sp.returnStatus,
+            returnedAmount: sp.returnedAmount,
+            returnCounterparty: sp.person,
+          );
+          if (sp.returnDirection == 'to_receive') {
+            toReceive.add(virtual);
+          } else if (sp.returnDirection == 'to_return') {
+            toReturn.add(virtual);
+          }
+        }
+      }
+      if (t.isReturnPending) {
+        if (t.returnDirection == 'to_receive') {
+          toReceive.add(t);
+        } else if (t.returnDirection == 'to_return') {
+          toReturn.add(t);
+        }
+      }
+    }
+    return {'to_receive': toReceive, 'to_return': toReturn};
   }
 
   Future<TransactionModel> markTransactionReturn(
@@ -1515,21 +1618,35 @@ class FinanceApiService {
     String? reason,
     String? date,
   }) async {
+    final splitParts = targetTxnId.split('::split::');
+    final baseTxnId = splitParts.first;
+    final splitIdx = splitParts.length == 2 ? int.tryParse(splitParts[1]) : null;
+
     final raw = await _db.getTransactionsRaw();
-    final idx = raw.indexWhere((t) => t['id'] == targetTxnId);
+    final idx = raw.indexWhere((t) => t['id'] == baseTxnId);
     if (idx == -1) return;
 
     final target = Map<String, dynamic>.from(raw[idx]);
     String? createdRepayId = repaymentTxnId;
 
+    String targetDir = (target['return_direction'] ?? 'none').toString();
+    String targetMerchant = (target['return_counterparty'] ?? target['merchant'] ?? 'Return').toString();
+    String targetCategory = (target['category'] ?? '').toString();
+    if (splitIdx != null && target['splits'] is List && splitIdx < (target['splits'] as List).length) {
+      final sp = Map<String, dynamic>.from((target['splits'] as List)[splitIdx] as Map);
+      targetDir = (sp['return_direction'] ?? 'none').toString();
+      targetMerchant = (sp['person'] ?? targetMerchant).toString();
+      targetCategory = (sp['category'] ?? targetCategory).toString();
+    }
+
     if (createSettlementTransaction) {
-      final repayType = (target['return_direction'] == 'to_receive') ? 'income' : 'expense';
+      final repayType = (targetDir == 'to_receive') ? 'income' : 'expense';
       final created = await addTransaction({
         'amount': settledAmount,
-        'merchant': target['return_counterparty'] ?? target['merchant'] ?? 'Return',
+        'merchant': targetMerchant,
         'type': repayType,
-        'category': target['category'] ?? '',
-        'reason': reason ?? 'Return for ${target['reason'] ?? target['merchant']}',
+        'category': targetCategory,
+        'reason': reason ?? 'Return for ${target['reason'] ?? targetMerchant}',
         'account_name': accountName ?? target['account_name'],
         'date': date,
         'source': 'manual',
@@ -1538,14 +1655,26 @@ class FinanceApiService {
     }
 
     final refreshed = await _db.getTransactionsRaw();
-    final tIdx = refreshed.indexWhere((t) => t['id'] == targetTxnId);
+    final tIdx = refreshed.indexWhere((t) => t['id'] == baseTxnId);
     if (tIdx >= 0) {
       final t = Map<String, dynamic>.from(refreshed[tIdx]);
-      final total = (t['amount'] as num?)?.toDouble() ?? 0.0;
-      final prevRet = (t['returned_amount'] as num?)?.toDouble() ?? 0.0;
-      final newRet = (prevRet + settledAmount).clamp(0.0, total);
-      t['returned_amount'] = newRet;
-      t['return_status'] = (newRet >= total - 0.01) ? 'settled' : 'partial';
+      if (splitIdx != null && t['splits'] is List && splitIdx < (t['splits'] as List).length) {
+        final splits = List<dynamic>.from(t['splits'] as List);
+        final sp = Map<String, dynamic>.from(splits[splitIdx] as Map);
+        final spTotal = (sp['amount'] as num?)?.toDouble() ?? 0.0;
+        final spPrev = (sp['returned_amount'] as num?)?.toDouble() ?? 0.0;
+        final spNew = (spPrev + settledAmount).clamp(0.0, spTotal);
+        sp['returned_amount'] = spNew;
+        sp['return_status'] = (spNew >= spTotal - 0.01) ? 'settled' : 'partial';
+        splits[splitIdx] = sp;
+        t['splits'] = splits;
+      } else {
+        final total = (t['amount'] as num?)?.toDouble() ?? 0.0;
+        final prevRet = (t['returned_amount'] as num?)?.toDouble() ?? 0.0;
+        final newRet = (prevRet + settledAmount).clamp(0.0, total);
+        t['returned_amount'] = newRet;
+        t['return_status'] = (newRet >= total - 0.01) ? 'settled' : 'partial';
+      }
       final linked = List<String>.from((t['linked_return_txn_ids'] as List<dynamic>? ?? []).map((e) => e.toString()));
       if (createdRepayId != null && !linked.contains(createdRepayId)) {
         linked.add(createdRepayId);
@@ -2501,6 +2630,68 @@ class FinanceApiService {
           ...p,
           'source': 'chat',
         });
+      } else if (type == 'split_transaction' && p['splits'] is List) {
+        final rawSplits = (p['splits'] as List).whereType<Map>().toList();
+        final normalizedSplits = <Map<String, dynamic>>[];
+        final cats = <String>[];
+        final people = <String>[];
+        double totalAmt = 0.0;
+        for (final sp in rawSplits) {
+          final amt = (sp['amount'] as num?)?.toDouble() ?? 0.0;
+          totalAmt += amt;
+          final cat = (sp['category'] ?? '').toString().trim();
+          final person = (sp['person'] ?? 'Unknown').toString().trim();
+          final rdir = (sp['return_direction'] ?? 'none').toString().toLowerCase();
+          if (cat.isNotEmpty) {
+            await addCategory(cat);
+            if (!cats.any((c) => c.toLowerCase() == cat.toLowerCase())) cats.add(cat);
+          }
+          if (person.isNotEmpty && !people.contains(person)) people.add(person);
+          normalizedSplits.add({
+            'person': person,
+            'amount': amt,
+            'category': cat,
+            'reason': (sp['reason'] ?? sp['note'] ?? '').toString(),
+            'return_direction': rdir,
+            'return_status': (rdir == 'to_receive' || rdir == 'to_return') ? 'pending' : 'none',
+            'returned_amount': 0.0,
+          });
+        }
+        final tid = p['transaction_id']?.toString();
+        if (tid != null && tid.isNotEmpty) {
+          final raw = await _db.getTransactionsRaw();
+          final existing = raw.where((t) => t['id'] == tid).toList();
+          final wasPending = existing.isNotEmpty && existing.first['status'] == 'pending_clarification';
+          await updateTransaction(tid, {
+            'splits': normalizedSplits,
+            if (cats.isNotEmpty) 'category': cats.first,
+            if (cats.isNotEmpty) 'categories': cats,
+            'merchant': p['merchant']?.toString() ?? (people.isNotEmpty ? people.join(', ') : 'Split Transaction'),
+            'status': 'confirmed',
+          });
+          if (wasPending) {
+            final refreshed = await _db.getTransactionsRaw();
+            final updatedIdx = refreshed.indexWhere((t) => t['id'] == tid);
+            if (updatedIdx >= 0) {
+              final bals = await _applyBalanceEffect(refreshed[updatedIdx]);
+              refreshed[updatedIdx]['account_balance_after'] = bals['account_balance_after'];
+              refreshed[updatedIdx]['total_balance_after'] = bals['total_balance_after'];
+              await _db.saveTransactionsRaw(refreshed);
+            }
+          }
+        } else if (normalizedSplits.isNotEmpty) {
+          await addTransaction({
+            'amount': (p['amount'] as num?)?.toDouble() ?? totalAmt,
+            'merchant': p['merchant']?.toString() ?? (people.isNotEmpty ? people.join(', ') : 'Split Transaction'),
+            'type': p['type']?.toString() ?? 'income',
+            'category': cats.isNotEmpty ? cats.first : '',
+            'categories': cats,
+            'account_name': p['account_name']?.toString(),
+            'date': p['date']?.toString(),
+            'splits': normalizedSplits,
+            'source': 'chat',
+          });
+        }
       } else if (type == 'update_transaction' && p['transaction_id'] != null && p['updates'] is Map) {
         await updateTransaction(p['transaction_id'].toString(), Map<String, dynamic>.from(p['updates']));
       } else if (type == 'delete_transaction' && p['transaction_id'] != null) {

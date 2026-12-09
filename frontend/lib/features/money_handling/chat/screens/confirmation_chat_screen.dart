@@ -17,14 +17,11 @@ class _ConfirmationChatScreenState extends ConsumerState<ConfirmationChatScreen>
   final TextEditingController _msgController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
 
-  // Strictly in-memory session only (no persisted chat sessions)
+  // Persisted session until user presses Delete/Clear
   final List<Map<String, String>> _messages = [];
   List<TransactionModel> _pending = [];
-  List<TransactionModel> _toReceive = [];
-  List<TransactionModel> _toReturn = [];
   List<String> _categories = [];
   String? _activeTxnId;
-  bool _selectingReturnList = false;
   bool _isLoading = true;
   bool _isSending = false;
 
@@ -52,66 +49,12 @@ class _ConfirmationChatScreenState extends ConsumerState<ConfirmationChatScreen>
   }
 
   String _buildPromptForTxn(TransactionModel txn, List<String> cats) {
-    final dirWord = txn.isIncome ? 'Credit (Received)' : 'Debit (Spent)';
+    final dirWord = txn.isIncome ? 'received' : 'spent';
     final bank = (txn.accountName != null && txn.accountName!.isNotEmpty) ? txn.accountName! : 'Bank';
-    final balLine = txn.accountBalanceAfter != null
-        ? ' • Balance: ₹${txn.accountBalanceAfter!.toStringAsFixed(0)}'
-        : '';
-    final header = '$bank • $dirWord ₹${txn.amount.toStringAsFixed(0)}$balLine';
-    final whoMissing = txn.merchant.trim().isEmpty ||
-        txn.merchant == 'Unknown' ||
-        txn.merchant == 'Bank Transaction';
-
-    if (whoMissing) {
-      final q = txn.isIncome
-          ? 'From whom did you receive ₹${txn.amount.toStringAsFixed(0)}?'
-          : 'To whom did you send ₹${txn.amount.toStringAsFixed(0)}?';
-      return '$header\n\n$q';
-    }
-    if (txn.allCategories.isEmpty) {
-      return '$header (${txn.merchant})\n\nWhich category does this belong to?';
-    }
-    if ((txn.reason ?? '').trim().isEmpty) {
-      return '$header (${txn.merchant})\n\nWhat was the reason for this transaction?';
-    }
-    final retQ = txn.isIncome
-        ? 'Is this returned money from someone, or do you have to return this?'
-        : 'Do they need to return this to you, or are you returning money you owed?';
-    return '$header (${txn.merchant})\n\n$retQ';
-  }
-
-  String _currentChatStep(TransactionModel? active) {
-    if (active == null) return 'general';
-    if (_selectingReturnList) return 'return_select';
-    final lastAssistant = _messages.lastWhere(
-      (m) => m['role'] == 'assistant',
-      orElse: () => const {'content': ''},
-    )['content']!
-        .toLowerCase();
-
-    if (lastAssistant.contains('returned money') ||
-        lastAssistant.contains('have to return') ||
-        lastAssistant.contains('need to return') ||
-        lastAssistant.contains('returning money')) {
-      return 'return_check';
-    }
-    if (lastAssistant.contains('reason') && !lastAssistant.contains('category')) {
-      return 'reason';
-    }
-    if (lastAssistant.contains('category') || lastAssistant.contains('categories')) {
-      return 'category';
-    }
-    if (lastAssistant.contains('from whom') || lastAssistant.contains('to whom')) {
-      return 'who';
-    }
-    if (active.merchant.trim().isEmpty ||
-        active.merchant == 'Unknown' ||
-        active.merchant == 'Bank Transaction') {
-      return 'who';
-    }
-    if (active.allCategories.isEmpty) return 'category';
-    if ((active.reason ?? '').trim().isEmpty) return 'reason';
-    return 'return_check';
+    final who = (txn.merchant.trim().isEmpty || txn.merchant == 'Unknown' || txn.merchant == 'Bank Transaction')
+        ? ''
+        : ' (${txn.merchant})';
+    return 'Hey! I see an unconfirmed $bank transaction where you $dirWord ₹${txn.amount.toStringAsFixed(0)}$who. Tell me what it was for (or if it\'s split/returnable) and I\'ll sort it out!';
   }
 
   Future<void> _initSession() async {
@@ -120,26 +63,31 @@ class _ConfirmationChatScreenState extends ConsumerState<ConfirmationChatScreen>
       final api = ref.read(financeApiServiceProvider);
       final pending = await api.getTransactions(status: 'pending_clarification');
       final cats = await api.getCategories();
-      final retSplit = await api.getPendingReturnsSplit();
+      final savedHistory = await api.getMoneyChatHistory();
       if (!mounted) return;
 
       _pending = pending;
       _categories = cats;
-      _toReceive = retSplit['to_receive'] ?? [];
-      _toReturn = retSplit['to_return'] ?? [];
 
       if (_activeTxnId == null && pending.isNotEmpty) {
         _activeTxnId = pending.first.id;
       }
 
       final active = _activeTxn;
-      if (active != null && _messages.isEmpty) {
+      _messages
+        ..clear()
+        ..addAll(savedHistory);
+      if (_messages.isEmpty) {
         _messages.add({
           'role': 'assistant',
-          'content': _buildPromptForTxn(active, cats),
+          'content': active != null
+              ? 'Hey! I\'m Blue 😊\n\n${_buildPromptForTxn(active, cats)}\n\nOr ask me anything about your balances, spending, splits, or returns!'
+              : 'Hey! I\'m Blue, your money buddy 😊\n\nAsk me anything about your balances, spending, splits, returns, or just tell me what you spent/received and I\'ll log it.',
         });
+        await api.saveMoneyChatHistory(_messages);
       }
       setState(() => _isLoading = false);
+      _scrollToBottom();
     } catch (_) {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -150,16 +98,12 @@ class _ConfirmationChatScreenState extends ConsumerState<ConfirmationChatScreen>
     final api = ref.read(financeApiServiceProvider);
     final pending = await api.getTransactions(status: 'pending_clarification');
     final cats = await api.getCategories();
-    final retSplit = await api.getPendingReturnsSplit();
     if (!mounted) return;
 
     final prevStillPending = prevActiveId != null && pending.any((t) => t.id == prevActiveId);
     setState(() {
       _pending = pending;
       _categories = cats;
-      _toReceive = retSplit['to_receive'] ?? [];
-      _toReturn = retSplit['to_return'] ?? [];
-      _selectingReturnList = false;
       if (!prevStillPending) {
         _activeTxnId = pending.isNotEmpty ? pending.first.id : null;
       }
@@ -212,8 +156,9 @@ class _ConfirmationChatScreenState extends ConsumerState<ConfirmationChatScreen>
       _messages.add({'role': 'assistant', 'content': reply});
       _isSending = false;
     });
+    await api.saveMoneyChatHistory(_messages);
 
-    await _refreshPending(announceNextIfSaved: true);
+    await _refreshPending(announceNextIfSaved: false);
     _scrollToBottom();
   }
 
@@ -265,10 +210,33 @@ class _ConfirmationChatScreenState extends ConsumerState<ConfirmationChatScreen>
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(active != null
-            ? 'AI Chat • ${active.accountName ?? "Transaction"}'
-            : 'Finance Assistant Chat'),
+        title: const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Blue • Money Assistant', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+            Text('Spending • Splits • Returns • Balances', style: TextStyle(fontSize: 11, color: AppColors.textSecondary)),
+          ],
+        ),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.delete_outline_rounded),
+            tooltip: 'Clear chat',
+            onPressed: () async {
+              final api = ref.read(financeApiServiceProvider);
+              await api.clearMoneyChatHistory();
+              final greeting = {
+                'role': 'assistant',
+                'content': 'Fresh start! What would you like to check or log?',
+              };
+              if (!mounted) return;
+              setState(() {
+                _messages
+                  ..clear()
+                  ..add(greeting);
+              });
+              await api.saveMoneyChatHistory(_messages);
+            },
+          ),
           IconButton(
             icon: const Icon(Icons.refresh_rounded),
             tooltip: 'Reload Pending',
@@ -280,6 +248,33 @@ class _ConfirmationChatScreenState extends ConsumerState<ConfirmationChatScreen>
           ? const Center(child: CircularProgressIndicator())
           : Column(
               children: [
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                  child: Row(
+                    children: [
+                      ActionChip(
+                        label: const Text('💰 Balances', style: TextStyle(fontSize: 11)),
+                        onPressed: () => _sendMessage('What are my current bank balances?'),
+                      ),
+                      const SizedBox(width: 6),
+                      ActionChip(
+                        label: const Text('📊 This month', style: TextStyle(fontSize: 11)),
+                        onPressed: () => _sendMessage('Summarize my spending by category this month'),
+                      ),
+                      const SizedBox(width: 6),
+                      ActionChip(
+                        label: const Text('⏳ Returns', style: TextStyle(fontSize: 11)),
+                        onPressed: () => _sendMessage('Show my pending returns'),
+                      ),
+                      const SizedBox(width: 6),
+                      ActionChip(
+                        label: const Text('🏷️ Categories', style: TextStyle(fontSize: 11)),
+                        onPressed: () => _sendMessage('List my categories'),
+                      ),
+                    ],
+                  ),
+                ),
                 // Compact selector bar when pending clarifications exist
                 if (_pending.isNotEmpty)
                   Container(
@@ -393,136 +388,6 @@ class _ConfirmationChatScreenState extends ConsumerState<ConfirmationChatScreen>
                           },
                         ),
                 ),
-
-                // Contextual quick-reply chips ONLY for the current question
-                if (active != null &&
-                    (_currentChatStep(active) == 'category' ||
-                        _currentChatStep(active) == 'return_check' ||
-                        _currentChatStep(active) == 'return_select'))
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    color: AppColors.background,
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          if (_currentChatStep(active) == 'category') ...[
-                            ..._categories.map((c) => Padding(
-                                  padding: const EdgeInsets.only(right: 6),
-                                  child: ActionChip(
-                                    label: Text(c, style: const TextStyle(fontSize: 12)),
-                                    onPressed: () => _sendMessage('category is $c'),
-                                  ),
-                                )),
-                            Padding(
-                              padding: const EdgeInsets.only(right: 6),
-                              child: ActionChip(
-                                avatar: const Icon(Icons.add, size: 15, color: AppColors.primary),
-                                label: const Text('Add Category', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                                onPressed: _promptAddCategoryInChat,
-                              ),
-                            ),
-                          ] else if (_currentChatStep(active) == 'return_check') ...[
-                            if (active.isIncome) ...[
-                              Padding(
-                                padding: const EdgeInsets.only(right: 6),
-                                child: ActionChip(
-                                  backgroundColor: AppColors.incomeBackground,
-                                  label: const Text('Returned from someone', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                                  onPressed: () {
-                                    if (_toReceive.isEmpty) {
-                                      _sendMessage('normal, no return, save');
-                                    } else {
-                                      setState(() {
-                                        _selectingReturnList = true;
-                                        _messages.add({
-                                          'role': 'user',
-                                          'content': 'Returned from someone',
-                                        });
-                                        _messages.add({
-                                          'role': 'assistant',
-                                          'content': 'Select which pending amount was returned to you:',
-                                        });
-                                      });
-                                      _scrollToBottom();
-                                    }
-                                  },
-                                ),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.only(right: 6),
-                                child: ActionChip(
-                                  label: const Text('I have to return this', style: TextStyle(fontSize: 12)),
-                                  onPressed: () => _sendMessage('I have to return this, save'),
-                                ),
-                              ),
-                              ActionChip(
-                                label: const Text('Normal (No return)', style: TextStyle(fontSize: 12)),
-                                onPressed: () => _sendMessage('normal, no return, save'),
-                              ),
-                            ] else ...[
-                              Padding(
-                                padding: const EdgeInsets.only(right: 6),
-                                child: ActionChip(
-                                  label: const Text('They have to return to me', style: TextStyle(fontSize: 12)),
-                                  onPressed: () => _sendMessage('has to be returned to me, save'),
-                                ),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.only(right: 6),
-                                child: ActionChip(
-                                  backgroundColor: AppColors.warningBackground,
-                                  label: const Text('Returning what I owed', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                                  onPressed: () {
-                                    if (_toReturn.isEmpty) {
-                                      _sendMessage('normal, no return, save');
-                                    } else {
-                                      setState(() {
-                                        _selectingReturnList = true;
-                                        _messages.add({
-                                          'role': 'user',
-                                          'content': 'Returning what I owed',
-                                        });
-                                        _messages.add({
-                                          'role': 'assistant',
-                                          'content': 'Select which pending return you are paying back:',
-                                        });
-                                      });
-                                      _scrollToBottom();
-                                    }
-                                  },
-                                ),
-                              ),
-                              ActionChip(
-                                label: const Text('Normal (No return)', style: TextStyle(fontSize: 12)),
-                                onPressed: () => _sendMessage('normal, no return, save'),
-                              ),
-                            ],
-                          ] else if (_currentChatStep(active) == 'return_select') ...[
-                            ...(active.isIncome ? _toReceive : _toReturn).map((p) => Padding(
-                                  padding: const EdgeInsets.only(right: 6),
-                                  child: ActionChip(
-                                    backgroundColor: AppColors.primaryContainer,
-                                    label: Text(
-                                      '${p.returnCounterparty ?? p.merchant} • ₹${p.remainingReturnAmount.toStringAsFixed(0)} left',
-                                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                                    ),
-                                    onPressed: () {
-                                      setState(() => _selectingReturnList = false);
-                                      _sendMessage('confirm return id ${p.id} amount ${active.amount}');
-                                    },
-                                  ),
-                                )),
-                            ActionChip(
-                              label: const Text('Cancel', style: TextStyle(fontSize: 12)),
-                              onPressed: () => setState(() => _selectingReturnList = false),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ),
 
                 // Message Input Bar
                 Container(

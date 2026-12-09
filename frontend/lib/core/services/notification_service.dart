@@ -58,15 +58,48 @@ class NotificationService {
   // True once Android holds the planner reminders, so the app must not alert twice.
   bool _phoneHasReminders = false;
   Timer? _syncDebounce;
+  Timer? _inAppReminderTimer;
 
   Future<void> init() async {
     LocalDbService.onPlannerChanged = () {
       _syncDebounce?.cancel();
-      _syncDebounce = Timer(const Duration(milliseconds: 500), syncScheduledReminders);
+      _syncDebounce = Timer(const Duration(milliseconds: 500), () async {
+        await syncScheduledReminders();
+        await scheduleInAppFollowupCheck();
+      });
     };
     await syncScheduledReminders();
+    await scheduleInAppFollowupCheck();
     final items = await getNotifications();
     unreadCount.value = items.where((i) => !i.read).length;
+  }
+
+  /// Schedules an in-app timer for the next upcoming reminder or custom follow-up
+  /// so it fires immediately even while the app is open.
+  Future<void> scheduleInAppFollowupCheck() async {
+    _inAppReminderTimer?.cancel();
+    try {
+      final db = LocalDbService();
+      final now = DateTime.now();
+      final reminders = planReminders(
+        now: now,
+        sections: await db.getPlannerSections(),
+        routines: await db.getPlannerRoutines(),
+        datedTodos: await db.getPlannerDatedTodos(),
+        logs: await db.getPlannerLogs(),
+        assistantState: await db.getAssistantState(),
+        days: 2,
+        limit: 20,
+      );
+      if (reminders.isEmpty) return;
+      final nextAt = reminders.first.at;
+      final delay = nextAt.difference(now) + const Duration(seconds: 1);
+      if (delay.isNegative || delay.inHours > 24) return;
+      _inAppReminderTimer = Timer(delay, () async {
+        await checkAndFirePlannerReminders();
+        await scheduleInAppFollowupCheck();
+      });
+    } catch (_) {}
   }
 
   Future<bool> requestPermissionIfNeeded() async {

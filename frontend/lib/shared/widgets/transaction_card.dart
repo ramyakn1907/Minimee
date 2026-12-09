@@ -147,6 +147,34 @@ class TransactionCard extends StatelessWidget {
                       const SizedBox(height: 5),
                       _buildReturnBadge(currencyFormat),
                     ],
+                    if (transaction.splits.isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      Wrap(
+                        spacing: 4,
+                        runSpacing: 4,
+                        children: transaction.splits.map((sp) {
+                          final retTag = sp.returnDirection == 'to_return'
+                              ? ' • Return'
+                              : (sp.returnDirection == 'to_receive' ? ' • Receive' : '');
+                          final catTag = sp.category.isNotEmpty ? ' (${sp.category})' : '';
+                          return Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: AppColors.primaryContainer.withValues(alpha: 0.6),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              '${sp.person} ${currencyFormat.format(sp.amount)}$catTag$retTag',
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.primaryDark,
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ],
                   ],
                 ),
               ),

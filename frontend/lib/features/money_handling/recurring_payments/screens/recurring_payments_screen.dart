@@ -102,7 +102,11 @@ class _RecurringPaymentsScreenState extends ConsumerState<RecurringPaymentsScree
                 TextField(
                   controller: amountController,
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'Amount (₹) *', prefixText: '₹ '),
+                  decoration: const InputDecoration(
+                    labelText: 'Expected Amount (₹) (Optional)',
+                    hintText: 'Leave blank if amount varies',
+                    prefixText: '₹ ',
+                  ),
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<int>(
@@ -147,12 +151,13 @@ class _RecurringPaymentsScreenState extends ConsumerState<RecurringPaymentsScree
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
             ElevatedButton(
               onPressed: () async {
-                final amt = double.tryParse(amountController.text.trim());
+                final rawAmt = amountController.text.trim();
+                final amt = rawAmt.isEmpty ? 0.0 : double.tryParse(rawAmt);
                 final name = nameController.text.trim();
                 final cat = categoryController.text.trim().isNotEmpty
                     ? categoryController.text.trim()
                     : name;
-                if (amt != null && name.isNotEmpty) {
+                if (amt != null && amt >= 0 && name.isNotEmpty) {
                   await ref.read(financeApiServiceProvider).saveRecurringPayment({
                     'name': name,
                     'category': cat,
@@ -284,8 +289,12 @@ class _RecurringPaymentsScreenState extends ConsumerState<RecurringPaymentsScree
                                     ),
                                   ),
                                   Text(
-                                    currencyFormat.format(item.amount),
-                                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                                    item.amount > 0 ? currencyFormat.format(item.amount) : 'Varies',
+                                    style: TextStyle(
+                                      fontSize: item.amount > 0 ? 17 : 13.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: item.amount > 0 ? AppColors.textPrimary : AppColors.textSecondary,
+                                    ),
                                   ),
                                 ],
                               ),

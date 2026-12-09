@@ -6,6 +6,34 @@ import '../../../../shared/models/bank_account_model.dart';
 import '../../../../shared/models/transaction_model.dart';
 import '../../../../shared/services/finance_api_service.dart';
 
+class _SplitRowDraft {
+  final TextEditingController personCtrl;
+  final TextEditingController amountCtrl;
+  final TextEditingController reasonCtrl;
+  String category;
+  String returnDirection; // 'none' | 'to_receive' | 'to_return'
+  String returnStatus;
+  double returnedAmount;
+
+  _SplitRowDraft({
+    String person = '',
+    String amount = '',
+    String reason = '',
+    this.category = '',
+    this.returnDirection = 'none',
+    this.returnStatus = 'none',
+    this.returnedAmount = 0.0,
+  })  : personCtrl = TextEditingController(text: person),
+        amountCtrl = TextEditingController(text: amount),
+        reasonCtrl = TextEditingController(text: reason);
+
+  void dispose() {
+    personCtrl.dispose();
+    amountCtrl.dispose();
+    reasonCtrl.dispose();
+  }
+}
+
 class AddTransactionDialog extends ConsumerStatefulWidget {
   final TransactionModel? existing;
 
@@ -34,6 +62,8 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
   List<String> _categories = [];
   List<BankAccountModel> _bankAccounts = [];
   List<TransactionModel> _pendingReturns = [];
+  bool _splitEnabled = false;
+  final List<_SplitRowDraft> _splitRows = [];
   bool _isLoadingMeta = true;
   bool _isSaving = false;
 
@@ -72,8 +102,35 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
       try {
         _selectedDate = DateTime.parse(ex.date);
       } catch (_) {}
+      if (ex.splits.isNotEmpty) {
+        _splitEnabled = true;
+        for (final sp in ex.splits) {
+          _splitRows.add(_SplitRowDraft(
+            person: sp.person,
+            amount: sp.amount.toStringAsFixed(sp.amount % 1 == 0 ? 0 : 2),
+            reason: sp.reason ?? '',
+            category: sp.category,
+            returnDirection: sp.returnDirection,
+            returnStatus: sp.returnStatus,
+            returnedAmount: sp.returnedAmount,
+          ));
+        }
+      }
     }
     _loadMeta();
+  }
+
+  @override
+  void dispose() {
+    _amountController.dispose();
+    _merchantController.dispose();
+    _reasonController.dispose();
+    _balanceController.dispose();
+    _bankController.dispose();
+    for (final r in _splitRows) {
+      r.dispose();
+    }
+    super.dispose();
   }
 
   Future<void> _loadMeta() async {
@@ -99,8 +156,18 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
       if (_bankController.text.isEmpty && banks.isNotEmpty) {
         _bankController.text = banks.first.name;
       }
-      _fromBank ??= banks.isNotEmpty ? banks.first.name : null;
-      _toBank ??= banks.length > 1 ? banks[1].name : null;
+      if (_fromBank == null && banks.isNotEmpty) {
+        _fromBank = banks.firstWhere(
+          (b) => b.name != _toBank,
+          orElse: () => banks.first,
+        ).name;
+      }
+      if (_toBank == null && banks.length > 1) {
+        _toBank = banks.firstWhere(
+          (b) => b.name != _fromBank,
+          orElse: () => banks[1],
+        ).name;
+      }
       _isLoadingMeta = false;
     });
   }
@@ -201,6 +268,12 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
     }
 
     final isTransfer = _type == 'transfer';
+    if (isTransfer && _fromBank != null && _toBank != null && _fromBank == _toBank) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('From Bank and To Bank cannot be the same')),
+      );
+      return;
+    }
     final merchant = isTransfer
         ? '${_fromBank ?? "Bank"} -> ${_toBank ?? "Bank"}'
         : _merchantController.text.trim();
@@ -255,10 +328,42 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
       final dateStr = DateFormat('yyyy-MM-dd').format(_selectedDate);
       final ex = widget.existing;
 
+      final serializedSplits = (_splitEnabled && !isTransfer)
+          ? _splitRows
+              .map((r) {
+                final amt = double.tryParse(r.amountCtrl.text.trim()) ?? 0.0;
+                final person = r.personCtrl.text.trim();
+                if (amt <= 0 && person.isEmpty) return null;
+                final dir = r.returnDirection;
+                final st = (dir == 'to_receive' || dir == 'to_return')
+                    ? (r.returnStatus == 'none' ? 'pending' : r.returnStatus)
+                    : 'none';
+                return <String, dynamic>{
+                  'person': person.isEmpty ? 'Unknown' : person,
+                  'amount': amt,
+                  'category': r.category.trim(),
+                  'reason': r.reasonCtrl.text.trim(),
+                  'return_direction': dir,
+                  'return_status': st,
+                  'returned_amount': r.returnedAmount,
+                };
+              })
+              .whereType<Map<String, dynamic>>()
+              .toList()
+          : <Map<String, dynamic>>[];
+
+      final allCats = isTransfer ? const ['Inter-Bank Transfer'] : List<String>.from(_selectedCategories);
+      if (!isTransfer) {
+        for (final sp in serializedSplits) {
+          final c = (sp['category'] ?? '').toString().trim();
+          if (c.isNotEmpty && !allCats.any((x) => x.toLowerCase() == c.toLowerCase())) {
+            allCats.add(c);
+          }
+        }
+      }
       final primaryCat = isTransfer
           ? 'Inter-Bank Transfer'
-          : (_selectedCategories.isNotEmpty ? _selectedCategories.first : '');
-      final allCats = isTransfer ? const ['Inter-Bank Transfer'] : List<String>.from(_selectedCategories);
+          : (allCats.isNotEmpty ? allCats.first : '');
 
       if (ex != null && ex.isPendingClarification) {
         await api.clarifyTransaction(
@@ -291,6 +396,7 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
           'from_account': isTransfer ? _fromBank : null,
           'to_account': isTransfer ? _toBank : null,
           'return_direction': _returnMode == 'repayment' ? 'none' : _returnMode,
+          'splits': serializedSplits,
         });
         if (confirmReturnTargetId != null) {
           await api.settleReturnTransaction(
@@ -320,6 +426,7 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
           'return_direction': _returnMode == 'repayment' ? 'none' : _returnMode,
           'repayment_for_txn_id': confirmReturnTargetId,
           'settled_amount': confirmSettledAmount,
+          'splits': serializedSplits,
         });
       }
 
@@ -415,7 +522,15 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
                                         items: _bankAccounts
                                             .map((b) => DropdownMenuItem(value: b.name, child: Text(b.name, overflow: TextOverflow.ellipsis)))
                                             .toList(),
-                                        onChanged: (v) => setState(() => _fromBank = v),
+                                        onChanged: (v) => setState(() {
+                                          final prev = _fromBank;
+                                          _fromBank = v;
+                                          if (v != null && _toBank == v && _bankAccounts.length > 1) {
+                                            _toBank = (prev != null && prev != v)
+                                                ? prev
+                                                : _bankAccounts.firstWhere((b) => b.name != v).name;
+                                          }
+                                        }),
                                       ),
                                     ),
                                     const Padding(
@@ -430,7 +545,15 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
                                         items: _bankAccounts
                                             .map((b) => DropdownMenuItem(value: b.name, child: Text(b.name, overflow: TextOverflow.ellipsis)))
                                             .toList(),
-                                        onChanged: (v) => setState(() => _toBank = v),
+                                        onChanged: (v) => setState(() {
+                                          final prev = _toBank;
+                                          _toBank = v;
+                                          if (v != null && _fromBank == v && _bankAccounts.length > 1) {
+                                            _fromBank = (prev != null && prev != v)
+                                                ? prev
+                                                : _bankAccounts.firstWhere((b) => b.name != v).name;
+                                          }
+                                        }),
                                       ),
                                     ),
                                   ],
@@ -657,6 +780,8 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
                                   ),
                                 ],
                               ),
+                              const SizedBox(height: 10),
+                              _buildSplitOutCard(),
 
                               if (_returnMode == 'repayment') ...[
                                 const SizedBox(height: 10),
@@ -836,6 +961,151 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
           child,
         ],
       ),
+    );
+  }
+
+  Widget _buildSplitOutCard() {
+    if (_type == 'transfer') return const SizedBox.shrink();
+    final total = double.tryParse(_amountController.text.trim()) ?? 0.0;
+    final allocated = _splitRows.fold<double>(
+      0.0,
+      (s, r) => s + (double.tryParse(r.amountCtrl.text.trim()) ?? 0.0),
+    );
+    final remaining = total - allocated;
+
+    return _buildFieldCard(
+      icon: Icons.call_split_rounded,
+      label: 'Split Out (Multiple People / Categories)',
+      trailing: Switch(
+        value: _splitEnabled,
+        onChanged: (v) {
+          setState(() {
+            _splitEnabled = v;
+            if (v && _splitRows.isEmpty) {
+              _splitRows.add(_SplitRowDraft(
+                person: _merchantController.text.trim(),
+                category: _selectedCategories.isNotEmpty ? _selectedCategories.first : '',
+              ));
+            }
+          });
+        },
+      ),
+      child: !_splitEnabled
+          ? const Text(
+              'Split one amount across people, categories, or return flags (e.g. Ramya ₹2500 Clothes, Kavitha ₹2000 Return).',
+              style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (total > 0)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      'Allocated: ₹${allocated.toStringAsFixed(0)} / ₹${total.toStringAsFixed(0)}  •  Remaining: ₹${remaining.toStringAsFixed(0)}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: remaining.abs() < 0.01 ? AppColors.income : AppColors.warning,
+                      ),
+                    ),
+                  ),
+                ...List.generate(_splitRows.length, (i) {
+                  final row = _splitRows[i];
+                  final catOptions = <String>{
+                    ..._categories,
+                    if (row.category.trim().isNotEmpty) row.category.trim(),
+                  }.toList();
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppColors.background,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: _cardBorder),
+                    ),
+                    child: Column(
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              flex: 3,
+                              child: TextField(
+                                controller: row.personCtrl,
+                                decoration: _compactInputDecoration(hintText: 'Person (e.g. Ramya)'),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              flex: 2,
+                              child: TextField(
+                                controller: row.amountCtrl,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                onChanged: (_) => setState(() {}),
+                                decoration: _compactInputDecoration(prefixText: '₹ ', hintText: 'Amt'),
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.close_rounded, size: 18, color: AppColors.textMuted),
+                              onPressed: () {
+                                setState(() {
+                                  row.dispose();
+                                  _splitRows.removeAt(i);
+                                  if (_splitRows.isEmpty) _splitEnabled = false;
+                                });
+                              },
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: DropdownButtonFormField<String>(
+                                value: catOptions.contains(row.category) ? row.category : null,
+                                isExpanded: true,
+                                decoration: _compactInputDecoration(hintText: 'Category'),
+                                items: catOptions
+                                    .map((c) => DropdownMenuItem(value: c, child: Text(c, overflow: TextOverflow.ellipsis)))
+                                    .toList(),
+                                onChanged: (v) => setState(() => row.category = v ?? ''),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: DropdownButtonFormField<String>(
+                                value: row.returnDirection,
+                                isExpanded: true,
+                                decoration: _compactInputDecoration(hintText: 'Return?'),
+                                items: const [
+                                  DropdownMenuItem(value: 'none', child: Text('No Return', overflow: TextOverflow.ellipsis)),
+                                  DropdownMenuItem(value: 'to_return', child: Text('Have to Return', overflow: TextOverflow.ellipsis)),
+                                  DropdownMenuItem(value: 'to_receive', child: Text('To Receive', overflow: TextOverflow.ellipsis)),
+                                ],
+                                onChanged: (v) => setState(() => row.returnDirection = v ?? 'none'),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        TextField(
+                          controller: row.reasonCtrl,
+                          decoration: _compactInputDecoration(hintText: 'Note / Reason (optional)'),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () => setState(() => _splitRows.add(_SplitRowDraft())),
+                    icon: const Icon(Icons.add_rounded, size: 18),
+                    label: const Text('Add Split'),
+                  ),
+                ),
+              ],
+            ),
     );
   }
 

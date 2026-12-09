@@ -8,7 +8,7 @@ class RecurringPayment(BaseModel):
     id: str = Field(default_factory=lambda: f"rec_{uuid.uuid4().hex[:10]}")
     name: str
     category: Literal["EMI", "Subscription", "Rent", "Bills", "Credit Card", "Insurance", "Investment", "Other"] = "Bills"
-    amount: float = Field(gt=0)
+    amount: float = Field(default=0.0, ge=0)
     currency: str = "INR"
     frequency: Literal["weekly", "monthly", "quarterly", "yearly"] = "monthly"
     due_day: int = Field(ge=1, le=31)

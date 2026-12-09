@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/services/notification_service.dart';
@@ -10,7 +11,9 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/mindful_illustrations.dart';
 import '../../../shared/services/finance_api_service.dart';
 import '../../money_handling/money_handling_module.dart';
+import '../../money_handling/chat/screens/confirmation_chat_screen.dart';
 import '../../todo/screens/todo_screen.dart';
+import '../../todo/screens/todo_chat_screen.dart';
 import '../../memories_diary/screens/memories_diary_screen.dart';
 import '../../settings/screens/minimee_settings_screen.dart';
 import '../../gmail_integration/screens/gmail_allowlist_screen.dart';
@@ -93,6 +96,7 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
     if (state == AppLifecycleState.resumed) {
       _attachLiveSmsListener();
       _runAutoSync();
+      NotificationService.instance.scheduleInAppFollowupCheck();
     }
   }
 
@@ -339,6 +343,43 @@ class _MinimeeShellState extends ConsumerState<MinimeeShell> with WidgetsBinding
                               ),
                               title: Text(n.title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
                               subtitle: Text(n.body, style: const TextStyle(fontSize: 12.5, color: AppColors.textSecondary)),
+                              trailing: const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.textMuted),
+                              onTap: () {
+                                Navigator.pop(ctx);
+                                final isTodoNotif = n.category == 'assistant_monitor' ||
+                                    n.category == 'todo_category' ||
+                                    n.category == 'todo_task';
+                                if (isTodoNotif) {
+                                  _switchTab(2);
+                                  final now = DateTime.now();
+                                  const weekdayMap = {
+                                    DateTime.monday: 'monday',
+                                    DateTime.tuesday: 'tuesday',
+                                    DateTime.wednesday: 'wednesday',
+                                    DateTime.thursday: 'thursday',
+                                    DateTime.friday: 'friday',
+                                    DateTime.saturday: 'saturday',
+                                    DateTime.sunday: 'sunday',
+                                  };
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => TodoChatScreen(
+                                        selectedDate: DateFormat('yyyy-MM-dd').format(now),
+                                        currentDay: weekdayMap[now.weekday] ?? 'monday',
+                                      ),
+                                    ),
+                                  );
+                                } else {
+                                  _switchTab(1);
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => const ConfirmationChatScreen(),
+                                    ),
+                                  );
+                                }
+                              },
                             );
                           },
                         ),

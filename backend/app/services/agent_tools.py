@@ -15,8 +15,8 @@ from typing import Any, Callable, Dict, List, Optional
 MAX_ROWS = 40
 
 MONEY_TOOL_SPECS = """Tools (read-only). Reply {"tool_calls":[{"tool":"<name>","args":{...}}]} using only what the question needs; use [] if no data is needed.
-- search_transactions {query?, type?: income|expense|transfer, category?, account?, status?: confirmed|pending_clarification|rejected, min_amount?, max_amount?, date_from?: YYYY-MM-DD, date_to?: YYYY-MM-DD, sort?: date_desc|date_asc|amount_desc|amount_asc, limit?: int<=40}
-- summarize_transactions {group_by: category|merchant|account|month|day|type, type?, category?, account?, date_from?, date_to?, top?: int}
+- search_transactions {query?, type?: income|expense|transfer, category?, account?, counterparty?, payment_method?, status?: confirmed|pending_clarification|rejected, return_direction?: to_receive|to_return|none, return_status?: pending|partial|settled|none, is_inter_bank_transfer?: bool, has_splits?: bool, split_person?, min_amount?, max_amount?, date?: YYYY-MM-DD, date_from?: YYYY-MM-DD, date_to?: YYYY-MM-DD, sort?: date_desc|date_asc|amount_desc|amount_asc, limit?: int<=40}
+- summarize_transactions {group_by: category|merchant|account|month|day|type|payment_method, type?, category?, account?, counterparty?, payment_method?, date?: YYYY-MM-DD, date_from?, date_to?, top?: int}
 - get_balances {}
 - list_categories {}
 - get_pending_clarifications {}
@@ -57,11 +57,12 @@ def _d(v: Any) -> Optional[str]:
 
 def _slim_txn(t: Dict[str, Any]) -> Dict[str, Any]:
     keys = (
-        "id", "date", "time", "amount", "type", "merchant", "category", "reason",
-        "account_name", "status", "return_direction", "remaining_amount",
-        "account_balance_after", "source",
+        "id", "date", "time", "amount", "type", "merchant", "category", "categories", "reason",
+        "account_name", "from_account", "to_account", "is_inter_bank_transfer", "payment_method",
+        "status", "return_direction", "return_status", "return_counterparty", "remaining_amount",
+        "account_balance_after", "source", "splits",
     )
-    return {k: t.get(k) for k in keys if t.get(k) not in (None, "")}
+    return {k: t.get(k) for k in keys if t.get(k) not in (None, "", [])}
 
 
 # ---------------------------------------------------------------- money tools
@@ -70,6 +71,13 @@ def _filter_txns(txns: List[Dict[str, Any]], a: Dict[str, Any]) -> List[Dict[str
     typ = str(a.get("type") or "").strip().lower()
     cat = str(a.get("category") or "").strip().lower()
     acc = str(a.get("account") or "").strip().lower()
+    cp = str(a.get("counterparty") or "").strip().lower()
+    pm = str(a.get("payment_method") or "").strip().lower()
+    ret_dir = str(a.get("return_direction") or "").strip().lower()
+    ret_st = str(a.get("return_status") or "").strip().lower()
+    sp_person = str(a.get("split_person") or "").strip().lower()
+    has_splits = a.get("has_splits")
+    is_ibt = a.get("is_inter_bank_transfer")
     status = str(a.get("status") or "").strip().lower()
     lo, hi = a.get("min_amount"), a.get("max_amount")
     exact_d = _d(a.get("date"))
@@ -83,12 +91,46 @@ def _filter_txns(txns: List[Dict[str, Any]], a: Dict[str, Any]) -> List[Dict[str
             continue
         if typ and str(t.get("type") or "").lower() != typ:
             continue
-        if cat and cat not in str(t.get("category") or "").lower() and cat not in " ".join(
-            str(c).lower() for c in (t.get("categories") or [])
-        ):
+        splits = t.get("splits") or []
+        if has_splits is True and not splits:
             continue
-        if acc and acc not in str(t.get("account_name") or "").lower():
+        if has_splits is False and splits:
             continue
+        if is_ibt is not None and bool(t.get("is_inter_bank_transfer")) != bool(is_ibt):
+            continue
+        if cat:
+            in_main = cat in str(t.get("category") or "").lower() or cat in " ".join(
+                str(c).lower() for c in (t.get("categories") or [])
+            )
+            in_splits = any(cat in str(sp.get("category") or "").lower() for sp in splits if isinstance(sp, dict))
+            if not (in_main or in_splits):
+                continue
+        if acc:
+            acc_hay = " ".join(str(t.get(k) or "") for k in ("account_name", "from_account", "to_account")).lower()
+            if acc not in acc_hay:
+                continue
+        if cp:
+            cp_hay = " ".join([
+                str(t.get("merchant") or ""),
+                str(t.get("return_counterparty") or ""),
+                " ".join(str(sp.get("person") or "") for sp in splits if isinstance(sp, dict)),
+            ]).lower()
+            if cp not in cp_hay:
+                continue
+        if sp_person and not any(sp_person in str(sp.get("person") or "").lower() for sp in splits if isinstance(sp, dict)):
+            continue
+        if pm and pm not in str(t.get("payment_method") or "").lower():
+            continue
+        if ret_dir:
+            main_match = str(t.get("return_direction") or "none").lower() == ret_dir
+            split_match = any(str(sp.get("return_direction") or "none").lower() == ret_dir for sp in splits if isinstance(sp, dict))
+            if not (main_match or split_match):
+                continue
+        if ret_st:
+            main_match = str(t.get("return_status") or "none").lower() == ret_st
+            split_match = any(str(sp.get("return_status") or "none").lower() == ret_st for sp in splits if isinstance(sp, dict))
+            if not (main_match or split_match):
+                continue
         amt = _f(t.get("amount"))
         if lo is not None and amt < _f(lo):
             continue
@@ -100,7 +142,13 @@ def _filter_txns(txns: List[Dict[str, Any]], a: Dict[str, Any]) -> List[Dict[str
         if d_to and (not dt or dt > d_to):
             continue
         if q:
-            hay = " ".join(str(t.get(k) or "") for k in ("merchant", "reason", "category", "description", "account_name")).lower()
+            split_hay = " ".join(
+                f"{sp.get('person') or ''} {sp.get('category') or ''} {sp.get('reason') or sp.get('note') or ''}"
+                for sp in splits if isinstance(sp, dict)
+            )
+            hay = " ".join([
+                str(t.get(k) or "") for k in ("merchant", "reason", "category", "description", "account_name", "from_account", "to_account")
+            ] + [split_hay]).lower()
             if q not in hay:
                 continue
         out.append(t)
@@ -141,10 +189,24 @@ def summarize_transactions(data: Dict[str, Any], a: Dict[str, Any]) -> Dict[str,
             return _d(t.get("date")) or "unknown"
         if group == "type":
             return str(t.get("type") or "unknown")
+        if group == "payment_method":
+            return str(t.get("payment_method") or "UPI")
         return str(t.get("category") or "Uncategorized")
 
     agg: Dict[str, Dict[str, float]] = defaultdict(lambda: {"count": 0, "income": 0.0, "expense": 0.0})
     for t in rows:
+        splits = t.get("splits") or []
+        if group == "category" and isinstance(splits, list) and splits:
+            for sp in splits:
+                if not isinstance(sp, dict):
+                    continue
+                g = agg[str(sp.get("category") or t.get("category") or "Uncategorized")]
+                g["count"] += 1
+                if t.get("type") == "income":
+                    g["income"] += _f(sp.get("amount"))
+                elif t.get("type") == "expense":
+                    g["expense"] += _f(sp.get("amount"))
+            continue
         g = agg[key(t)]
         g["count"] += 1
         if t.get("type") == "income":

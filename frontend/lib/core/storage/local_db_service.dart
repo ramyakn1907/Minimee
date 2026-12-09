@@ -460,6 +460,32 @@ class LocalDbService {
     await prefs.remove(_kTodoChatHistoryKey);
   }
 
+  // ---------------- MONEY ASSISTANT CHAT ----------------
+  Future<List<Map<String, String>>> getMoneyChatHistory() async {
+    final prefs = await _prefs;
+    final raw = prefs.getString(_kChatHistoryKey);
+    if (raw == null || raw.isEmpty) return [];
+    final list = jsonDecode(raw) as List<dynamic>;
+    return list
+        .whereType<Map>()
+        .map((e) => {
+              'role': (e['role'] ?? 'user').toString(),
+              'content': (e['content'] ?? '').toString(),
+            })
+        .toList();
+  }
+
+  Future<void> saveMoneyChatHistory(List<Map<String, String>> messages) async {
+    final prefs = await _prefs;
+    final trimmed = messages.length > 100 ? messages.sublist(messages.length - 100) : messages;
+    await prefs.setString(_kChatHistoryKey, jsonEncode(trimmed));
+  }
+
+  Future<void> clearMoneyChatHistory() async {
+    final prefs = await _prefs;
+    await prefs.remove(_kChatHistoryKey);
+  }
+
   Future<Map<String, dynamic>> getAssistantState() async {
     final prefs = await _prefs;
     final raw = prefs.getString(_kAssistantStateKey);

@@ -46,6 +46,9 @@ class Transaction(BaseModel):
     linked_return_txn_ids: List[str] = Field(default_factory=list)
     suggested_return_match: Optional[Dict[str, Any]] = None
 
+    # Split-out allocations (e.g. multiple people/categories/return flags in one txn)
+    splits: List[Dict[str, Any]] = Field(default_factory=list)
+
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 

@@ -47,11 +47,12 @@ object ReminderScheduler {
             val item = items.getJSONObject(i)
             val at = item.getLong("at")
             if (at <= now) continue
-            val intent = alarmIntent(context, item.getString("key"))
+            val key = item.getString("key")
+            val intent = alarmIntent(context, key)
                 .putExtra("title", item.optString("title"))
                 .putExtra("body", item.optString("body"))
             val pending = PendingIntent.getBroadcast(
-                context, 0, intent,
+                context, key.hashCode(), intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             if (exact) {
@@ -69,7 +70,7 @@ object ReminderScheduler {
 
     private fun cancel(context: Context, key: String) {
         val pending = PendingIntent.getBroadcast(
-            context, 0, alarmIntent(context, key),
+            context, key.hashCode(), alarmIntent(context, key),
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
         ) ?: return
         (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(pending)

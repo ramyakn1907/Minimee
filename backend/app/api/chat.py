@@ -166,9 +166,66 @@ def _execute_actions_server_side(user_email: str, actions: List[ChatAction]):
                     "is_inter_bank_transfer": bool(p.get("is_inter_bank_transfer")),
                     "return_direction": p.get("return_direction") or "none",
                     "date": p.get("date"),
+                    "splits": p.get("splits") or [],
                     "source": "chat",
                 },
             )
+        elif atype == "split_transaction" and isinstance(p.get("splits"), list) and p["splits"]:
+            splits = []
+            cats = []
+            people = []
+            total_amt = 0.0
+            for sp in p["splits"]:
+                if not isinstance(sp, dict):
+                    continue
+                amt = float(sp.get("amount", 0.0) or 0.0)
+                total_amt += amt
+                cat = str(sp.get("category") or "").strip()
+                person = str(sp.get("person") or "Unknown").strip()
+                rdir = str(sp.get("return_direction") or "none").lower()
+                if cat:
+                    drive_storage_service.add_category(user_email, cat)
+                    if cat not in cats:
+                        cats.append(cat)
+                if person and person not in people:
+                    people.append(person)
+                splits.append({
+                    "person": person,
+                    "amount": amt,
+                    "category": cat,
+                    "reason": sp.get("reason") or sp.get("note") or "",
+                    "return_direction": rdir,
+                    "return_status": "pending" if rdir in ("to_receive", "to_return") else "none",
+                    "returned_amount": 0.0,
+                })
+            tid = p.get("transaction_id")
+            if tid:
+                finance_service.update_transaction(
+                    user_email,
+                    str(tid),
+                    {
+                        "splits": splits,
+                        "category": cats[0] if cats else "",
+                        "categories": cats,
+                        "merchant": p.get("merchant") or (", ".join(people) if people else "Split Transaction"),
+                        "status": "confirmed",
+                    },
+                )
+            else:
+                finance_service.add_manual_transaction(
+                    user_email,
+                    {
+                        "amount": float(p.get("amount") or total_amt),
+                        "merchant": p.get("merchant") or (", ".join(people) if people else "Split Transaction"),
+                        "type": p.get("type") or "income",
+                        "category": cats[0] if cats else "",
+                        "categories": cats,
+                        "account_name": p.get("account_name"),
+                        "date": p.get("date"),
+                        "splits": splits,
+                        "source": "chat",
+                    },
+                )
         elif atype == "update_transaction" and p.get("transaction_id") and isinstance(p.get("updates"), dict):
             finance_service.update_transaction(user_email, str(p["transaction_id"]), p["updates"])
         elif atype == "delete_transaction" and p.get("transaction_id"):

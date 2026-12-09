@@ -25,6 +25,7 @@ class TodoChatRequest(BaseModel):
     selected_date: Optional[str] = None
     today_date: Optional[str] = None
     current_day: Optional[str] = None
+    current_time: Optional[str] = None
     groq_api_key: Optional[str] = None
     groq_model: Optional[str] = None
 
@@ -61,6 +62,7 @@ def handle_todo_chat_message(
         "selected_date": payload.selected_date,
         "today_date": payload.today_date,
         "current_day": payload.current_day,
+        "current_time": payload.current_time,
         "sections": payload.sections,
         "routines": payload.routines,
         "dated_todos": payload.dated_todos,

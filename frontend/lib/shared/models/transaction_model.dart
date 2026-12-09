@@ -1,3 +1,57 @@
+class TransactionSplit {
+  final String person;
+  final double amount;
+  final String category;
+  final String? reason;
+  final String returnDirection; // 'none' | 'to_receive' | 'to_return'
+  final String returnStatus; // 'none' | 'pending' | 'partial' | 'settled'
+  final double returnedAmount;
+
+  const TransactionSplit({
+    required this.person,
+    required this.amount,
+    this.category = '',
+    this.reason,
+    this.returnDirection = 'none',
+    this.returnStatus = 'none',
+    this.returnedAmount = 0.0,
+  });
+
+  factory TransactionSplit.fromJson(Map<String, dynamic> json) {
+    final dir = (json['return_direction'] ?? 'none').toString();
+    final defaultStatus = (dir == 'to_receive' || dir == 'to_return') ? 'pending' : 'none';
+    return TransactionSplit(
+      person: (json['person'] ?? 'Unknown').toString(),
+      amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
+      category: (json['category'] ?? '').toString(),
+      reason: (json['reason'] ?? json['note'])?.toString(),
+      returnDirection: dir,
+      returnStatus: (json['return_status'] ?? defaultStatus).toString(),
+      returnedAmount: (json['returned_amount'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'person': person,
+        'amount': amount,
+        'category': category,
+        'reason': reason,
+        'return_direction': returnDirection,
+        'return_status': returnStatus,
+        'returned_amount': returnedAmount,
+      };
+
+  double get remainingAmount {
+    final rem = amount - returnedAmount;
+    return rem < 0 ? 0.0 : rem;
+  }
+
+  bool get isReturnPending =>
+      (returnDirection == 'to_receive' || returnDirection == 'to_return') &&
+      (returnStatus == 'pending' || returnStatus == 'partial') &&
+      remainingAmount > 0.01;
+}
+
 class TransactionModel {
   final String id;
   final String date;
@@ -36,6 +90,7 @@ class TransactionModel {
   final String? repaymentForTxnId;
   final List<String> linkedReturnTxnIds;
   final Map<String, dynamic>? suggestedReturnMatch;
+  final List<TransactionSplit> splits;
 
   TransactionModel({
     required this.id,
@@ -71,6 +126,7 @@ class TransactionModel {
     this.repaymentForTxnId,
     this.linkedReturnTxnIds = const [],
     this.suggestedReturnMatch,
+    this.splits = const [],
   });
 
   factory TransactionModel.fromJson(Map<String, dynamic> json) {
@@ -125,6 +181,11 @@ class TransactionModel {
       suggestedReturnMatch: json['suggested_return_match'] is Map
           ? Map<String, dynamic>.from(json['suggested_return_match'])
           : null,
+      splits: (json['splits'] as List<dynamic>?)
+              ?.whereType<Map>()
+              .map((e) => TransactionSplit.fromJson(Map<String, dynamic>.from(e)))
+              .toList() ??
+          const [],
     );
   }
 
@@ -163,6 +224,7 @@ class TransactionModel {
       'repayment_for_txn_id': repaymentForTxnId,
       'linked_return_txn_ids': linkedReturnTxnIds,
       'suggested_return_match': suggestedReturnMatch,
+      'splits': splits.map((s) => s.toJson()).toList(),
     };
   }
 

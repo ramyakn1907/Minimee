@@ -23,6 +23,7 @@ class TransactionCreate(BaseModel):
     return_counterparty: Optional[str] = None
     repayment_for_txn_id: Optional[str] = None
     settled_amount: Optional[float] = None
+    splits: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class TransactionUpdate(BaseModel):
@@ -48,6 +49,7 @@ class TransactionUpdate(BaseModel):
     returned_amount: Optional[float] = None
     return_counterparty: Optional[str] = None
     repayment_for_txn_id: Optional[str] = None
+    splits: Optional[List[Dict[str, Any]]] = None
 
 
 class TransactionClarifyRequest(BaseModel):

@@ -11,7 +11,7 @@ router = APIRouter(prefix="/api/recurring", tags=["Recurring Payments & EMIs"])
 
 class RecurringCreateOrUpdate(BaseModel):
     name: str
-    amount: float = Field(gt=0)
+    amount: float = Field(default=0.0, ge=0)
     category: str = "Bills"
     frequency: str = "monthly"
     due_day_of_month: int = Field(ge=1, le=31)

@@ -20,6 +20,40 @@ class ReturnService:
         for t in transactions:
             if t.get("status") == "rejected":
                 continue
+            splits = t.get("splits") or []
+            if isinstance(splits, list) and splits:
+                for idx, sp in enumerate(splits):
+                    if not isinstance(sp, dict):
+                        continue
+                    sp_dir = (sp.get("return_direction") or "none").lower()
+                    sp_status = (sp.get("return_status") or ("pending" if sp_dir in ("to_receive", "to_return") else "none")).lower()
+                    if sp_dir not in ("to_receive", "to_return") or sp_status not in ("pending", "partial"):
+                        continue
+                    sp_amt = float(sp.get("amount", 0.0) or 0.0)
+                    sp_ret = float(sp.get("returned_amount", 0.0) or 0.0)
+                    sp_rem = round(max(0.0, sp_amt - sp_ret), 2)
+                    if sp_rem <= 0:
+                        continue
+                    summary = {
+                        "id": f"{t.get('id')}::split::{idx}",
+                        "parent_txn_id": t.get("id"),
+                        "split_index": idx,
+                        "date": t.get("date"),
+                        "amount": sp_amt,
+                        "returned_amount": sp_ret,
+                        "remaining_amount": sp_rem,
+                        "counterparty": sp.get("person") or t.get("merchant") or "Unknown",
+                        "category": sp.get("category") or t.get("category") or "",
+                        "reason": sp.get("reason") or sp.get("note") or t.get("reason") or "",
+                        "account_name": t.get("account_name") or "",
+                        "return_direction": sp_dir,
+                        "return_status": sp_status,
+                    }
+                    if sp_dir == "to_receive":
+                        to_receive.append(summary)
+                    else:
+                        to_return.append(summary)
+
             direction = (t.get("return_direction") or "none").lower()
             ret_status = (t.get("return_status") or "none").lower()
             if direction not in ("to_receive", "to_return"):
