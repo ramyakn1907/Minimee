@@ -652,9 +652,12 @@ class GroqService:
                     retrieved = cls._route_and_retrieve(
                         client, model_name, agent_tools.MONEY_TOOL_SPECS, agent_tools.MONEY_TOOLS,
                         agent_tools.money_catalog(full_data), full_data, message, history,
+                        today_str=datetime.now().strftime("%Y-%m-%d"),
                     )
                 if retrieved is not None:
+                    pr = visible_ctx.get("pending_returns") or {}
                     prompt_ctx: Dict[str, Any] = {
+                        "today_date": datetime.now().strftime("%Y-%m-%d"),
                         "active_transaction": visible_ctx.get("active_transaction"),
                         "categories": visible_ctx.get("categories"),
                         "bank_accounts": [
@@ -662,10 +665,10 @@ class GroqService:
                             for a in (visible_ctx.get("bank_accounts") or [])
                         ],
                         "pending_clarification_count": len(visible_ctx.get("pending_clarifications") or []),
+                        "financial_overview": agent_tools.get_analytics_overview(full_data, {}) if full_data else {},
                     }
-                    if visible_ctx.get("active_transaction"):
-                        pr = visible_ctx.get("pending_returns") or {}
-                        prompt_ctx["pending_returns"] = {k: (v or [])[:10] for k, v in pr.items()}
+                    if pr.get("to_receive") or pr.get("to_return"):
+                        prompt_ctx["pending_returns"] = {k: (v or [])[:15] for k, v in pr.items()}
                     if retrieved:
                         prompt_ctx["retrieved_data"] = retrieved
                 else:
@@ -709,7 +712,7 @@ class GroqService:
                 groq_error = str(e)
                 logger.warning("Groq chat failed, using deterministic chat parser: %s", groq_error)
 
-        fallback = cls._deterministic_chat(message, cls._split_private(context)[0], history=history)
+        fallback = cls._deterministic_chat(message, context, history=history)
         if has_real_key and groq_error:
             short_err = groq_error[:160] + ("..." if len(groq_error) > 160 else "")
             fallback.reply = (
@@ -865,6 +868,81 @@ class GroqService:
                     for r in to_ret
                 ))
             return ChatMessageResponse(reply="\n\n".join(parts), actions=[])
+
+        # 8b. Analytical / calculation queries (how much spent, income, pending totals, category totals)
+        if re.search(r'\b(how much|total|sum|calculate|spent|spend|spending|income|earned|analysis|analyse|analyze|summary|breakdown)\b', lower) and not re.search(r'\b(paid|spent|received|debited|credited)\s+(?:₹|rs\.?|inr)?\s*\d+', lower):
+            from datetime import datetime as _dt
+            all_txns = list((context.get("_data") or {}).get("transactions") or txns)
+            confirmed = [t for t in all_txns if t.get("status", "confirmed") == "confirmed"]
+            if "this month" in lower:
+                ym = _dt.now().strftime("%Y-%m")
+                confirmed = [t for t in confirmed if str(t.get("date") or "").startswith(ym)]
+            elif "today" in lower:
+                td = _dt.now().strftime("%Y-%m-%d")
+                confirmed = [t for t in confirmed if str(t.get("date") or "")[:10] == td]
+
+            matched_cat = next((c for c in categories if re.search(rf'\b{re.escape(c.lower())}\b', lower)), None)
+            if matched_cat:
+                cat_total = 0.0
+                cat_count = 0
+                for t in confirmed:
+                    splits = t.get("splits") or []
+                    if isinstance(splits, list) and splits:
+                        for sp in splits:
+                            if isinstance(sp, dict) and str(sp.get("category") or "").strip().lower() == matched_cat.lower():
+                                cat_total += float(sp.get("amount", 0.0) or 0.0)
+                                cat_count += 1
+                    elif str(t.get("category") or "").strip().lower() == matched_cat.lower() or any(
+                        str(c).strip().lower() == matched_cat.lower() for c in (t.get("categories") or [])
+                    ):
+                        cat_total += float(t.get("amount", 0.0) or 0.0)
+                        cat_count += 1
+                return ChatMessageResponse(
+                    reply=f"You have **{cat_count}** transaction(s) in **{matched_cat}** totaling **₹{cat_total:,.2f}**.",
+                    actions=[],
+                )
+
+            if "by category" in lower or "category breakdown" in lower or "each category" in lower or "categories" in lower:
+                summary = agent_tools.summarize_transactions({"transactions": confirmed}, {"group_by": "category", "top": 40})
+                groups = summary.get("groups") or []
+                if not groups:
+                    return ChatMessageResponse(reply="No confirmed transactions found to summarize by category.", actions=[])
+                lines = [
+                    f"• **{g['group']}**: Expense ₹{g['expense']:,.2f}" + (f" | Income ₹{g['income']:,.2f}" if g['income'] > 0 else "")
+                    for g in groups
+                ]
+                return ChatMessageResponse(
+                    reply="Category breakdown:\n" + "\n".join(lines),
+                    actions=[],
+                )
+
+            if "pending" in lower:
+                to_rec = pending_returns.get("to_receive", [])
+                to_ret = pending_returns.get("to_return", [])
+                rec_sum = sum(float(x.get("remaining_amount", x.get("amount", 0.0)) or 0.0) for x in to_rec)
+                ret_sum = sum(float(x.get("remaining_amount", x.get("amount", 0.0)) or 0.0) for x in to_ret)
+                return ChatMessageResponse(
+                    reply=(
+                        f"Pending returns summary:\n"
+                        f"• To Receive: **₹{rec_sum:,.2f}** ({len(to_rec)} item(s))\n"
+                        f"• To Return: **₹{ret_sum:,.2f}** ({len(to_ret)} item(s))\n"
+                        f"• Net Pending: **₹{rec_sum - ret_sum:,.2f}**\n"
+                        f"• Pending clarifications: **{len(pending_clarifications)}**"
+                    ),
+                    actions=[],
+                )
+
+            inc = sum(float(t.get("amount", 0.0) or 0.0) for t in confirmed if t.get("type") == "income")
+            exp = sum(float(t.get("amount", 0.0) or 0.0) for t in confirmed if t.get("type") == "expense")
+            return ChatMessageResponse(
+                reply=(
+                    f"Summary across **{len(confirmed)}** confirmed transaction(s):\n"
+                    f"• Total Income: **₹{inc:,.2f}**\n"
+                    f"• Total Expense: **₹{exp:,.2f}**\n"
+                    f"• Net: **₹{inc - exp:,.2f}**"
+                ),
+                actions=[],
+            )
 
         # 9. Delete last transaction
         if re.search(r'\bdelete\s+(?:the\s+)?last\s+transaction\b', lower) and txns:

@@ -14,7 +14,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 MAX_ROWS = 40
 
-MONEY_TOOL_SPECS = """Tools (read-only). Reply {"tool_calls":[{"tool":"<name>","args":{...}}]} using only what the question needs; use [] if no data is needed.
+MONEY_TOOL_SPECS = """Tools (read-only). Reply {"tool_calls":[{"tool":"<name>","args":{...}}]} using only what the question needs; use [] ONLY when creating/greeting with no data question.
+- get_analytics_overview {date_from?: YYYY-MM-DD, date_to?: YYYY-MM-DD}  (exact totals: income, expense, net, category breakdown, bank balances, pending returns totals)
 - search_transactions {query?, type?: income|expense|transfer, category?, account?, counterparty?, payment_method?, status?: confirmed|pending_clarification|rejected, return_direction?: to_receive|to_return|none, return_status?: pending|partial|settled|none, is_inter_bank_transfer?: bool, has_splits?: bool, split_person?, min_amount?, max_amount?, date?: YYYY-MM-DD, date_from?: YYYY-MM-DD, date_to?: YYYY-MM-DD, sort?: date_desc|date_asc|amount_desc|amount_asc, limit?: int<=40}
 - summarize_transactions {group_by: category|merchant|account|month|day|type|payment_method, type?, category?, account?, counterparty?, payment_method?, date?: YYYY-MM-DD, date_from?, date_to?, top?: int}
 - get_balances {}
@@ -219,7 +220,18 @@ def summarize_transactions(data: Dict[str, Any], a: Dict[str, Any]) -> Dict[str,
         top = max(1, min(int(a.get("top") or 15), MAX_ROWS))
     except (TypeError, ValueError):
         top = 15
-    return {"group_by": group, "transactions_considered": len(rows), "groups": items[:top]}
+    total_income = round(sum(_f(t.get("amount")) for t in rows if t.get("type") == "income"), 2)
+    total_expense = round(sum(_f(t.get("amount")) for t in rows if t.get("type") == "expense"), 2)
+    total_transfer = round(sum(_f(t.get("amount")) for t in rows if t.get("type") == "transfer" or t.get("is_inter_bank_transfer")), 2)
+    return {
+        "group_by": group,
+        "transactions_considered": len(rows),
+        "total_income": total_income,
+        "total_expense": total_expense,
+        "net": round(total_income - total_expense, 2),
+        "total_transfers": total_transfer,
+        "groups": items[:top],
+    }
 
 
 def get_balances(data: Dict[str, Any], a: Dict[str, Any]) -> Dict[str, Any]:
@@ -240,7 +252,55 @@ def get_pending_clarifications(data: Dict[str, Any], a: Dict[str, Any]) -> Dict[
 
 
 def get_pending_returns(data: Dict[str, Any], a: Dict[str, Any]) -> Dict[str, Any]:
-    return data.get("pending_returns") or {"to_receive": [], "to_return": []}
+    pr = data.get("pending_returns") or {"to_receive": [], "to_return": []}
+    to_rec = pr.get("to_receive") or []
+    to_ret = pr.get("to_return") or []
+    rec_total = round(sum(_f(x.get("remaining_amount", x.get("amount"))) for x in to_rec), 2)
+    ret_total = round(sum(_f(x.get("remaining_amount", x.get("amount"))) for x in to_ret), 2)
+    return {
+        "count_to_receive": len(to_rec),
+        "total_to_receive": rec_total,
+        "count_to_return": len(to_ret),
+        "total_to_return": ret_total,
+        "net_pending": round(rec_total - ret_total, 2),
+        "to_receive": to_rec,
+        "to_return": to_ret,
+    }
+
+
+def get_analytics_overview(data: Dict[str, Any], a: Dict[str, Any]) -> Dict[str, Any]:
+    rows = _filter_txns(data.get("transactions", []), a)
+    confirmed = [t for t in rows if t.get("status", "confirmed") == "confirmed"]
+    pending_clar = [t for t in rows if t.get("status") == "pending_clarification"]
+    this_month = date.today().strftime("%Y-%m")
+    month_rows = [t for t in confirmed if (_d(t.get("date")) or "").startswith(this_month)]
+
+    total_income = round(sum(_f(t.get("amount")) for t in confirmed if t.get("type") == "income"), 2)
+    total_expense = round(sum(_f(t.get("amount")) for t in confirmed if t.get("type") == "expense"), 2)
+    month_income = round(sum(_f(t.get("amount")) for t in month_rows if t.get("type") == "income"), 2)
+    month_expense = round(sum(_f(t.get("amount")) for t in month_rows if t.get("type") == "expense"), 2)
+
+    cat_summary = summarize_transactions(
+        {"transactions": confirmed},
+        {"group_by": "category", "date_from": a.get("date_from"), "date_to": a.get("date_to"), "top": MAX_ROWS},
+    )
+    balances = get_balances(data, {})
+    returns_info = get_pending_returns(data, {})
+    return {
+        "confirmed_count": len(confirmed),
+        "pending_clarification_count": len(pending_clar),
+        "overall": {"income": total_income, "expense": total_expense, "net": round(total_income - total_expense, 2)},
+        "this_month": {"month": this_month, "income": month_income, "expense": month_expense, "net": round(month_income - month_expense, 2)},
+        "by_category": cat_summary.get("groups", []),
+        "bank_balances": balances,
+        "pending_returns_summary": {
+            "count_to_receive": returns_info["count_to_receive"],
+            "total_to_receive": returns_info["total_to_receive"],
+            "count_to_return": returns_info["count_to_return"],
+            "total_to_return": returns_info["total_to_return"],
+            "net_pending": returns_info["net_pending"],
+        },
+    }
 
 
 def get_transaction(data: Dict[str, Any], a: Dict[str, Any]) -> Dict[str, Any]:
@@ -264,6 +324,7 @@ def list_mail_accounts(data: Dict[str, Any], a: Dict[str, Any]) -> Dict[str, Any
 
 
 MONEY_TOOLS: Dict[str, Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]] = {
+    "get_analytics_overview": get_analytics_overview,
     "search_transactions": search_transactions,
     "summarize_transactions": summarize_transactions,
     "get_balances": get_balances,
