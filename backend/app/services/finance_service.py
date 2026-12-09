@@ -295,6 +295,25 @@ class FinanceService:
         transactions = drive_storage_service.get_transactions(user_email)
         for idx, item in enumerate(transactions):
             if item.get("id") == transaction_id:
+                old_txn = dict(item)
+                was_confirmed = (old_txn.get("status") or "confirmed") == "confirmed"
+                balance_relevant = any(
+                    k in updates for k in ("amount", "type", "status", "account_name", "from_account", "to_account", "is_inter_bank_transfer")
+                )
+                explicit_bal = updates.get("account_balance_after") is not None
+
+                if was_confirmed and balance_relevant and not explicit_bal:
+                    rev = dict(old_txn)
+                    rev["account_balance_after"] = None
+                    old_type = (old_txn.get("type") or "expense").lower()
+                    if old_txn.get("is_inter_bank_transfer") or old_type == "transfer":
+                        rev["from_account"] = old_txn.get("to_account")
+                        rev["to_account"] = old_txn.get("from_account") or old_txn.get("account_name")
+                        rev["account_name"] = old_txn.get("to_account")
+                    else:
+                        rev["type"] = "expense" if old_type == "income" else "income"
+                    self.apply_transaction_balance_effect(user_email, rev)
+
                 for k, v in updates.items():
                     if v is not None:
                         item[k] = v
@@ -302,13 +321,21 @@ class FinanceService:
                     drive_storage_service.add_category(user_email, str(updates["category"]).strip())
                 if updates.get("account_name") and str(updates["account_name"]).strip():
                     drive_storage_service.ensure_account_exists(user_email, str(updates["account_name"]).strip())
-                if updates.get("account_balance_after") is not None and item.get("account_name"):
+
+                is_now_confirmed = (item.get("status") or "confirmed") == "confirmed"
+                if explicit_bal and item.get("account_name"):
                     drive_storage_service.upsert_account(
                         user_email,
                         item["account_name"],
                         balance=float(updates["account_balance_after"]),
                     )
                     item["total_balance_after"] = drive_storage_service.get_total_balance(user_email)
+                elif is_now_confirmed and (balance_relevant or not was_confirmed):
+                    new_for_bal = dict(item)
+                    new_for_bal["account_balance_after"] = None
+                    bals = self.apply_transaction_balance_effect(user_email, new_for_bal)
+                    item["account_balance_after"] = bals.get("account_balance_after")
+                    item["total_balance_after"] = bals.get("total_balance_after")
                 if updates.get("return_direction") in ("to_receive", "to_return"):
                     if item.get("return_status", "none") == "none":
                         item["return_status"] = "pending"
@@ -325,12 +352,23 @@ class FinanceService:
 
     def delete_transaction(self, user_email: str, transaction_id: str) -> bool:
         transactions = drive_storage_service.get_transactions(user_email)
-        orig_len = len(transactions)
+        target = next((t for t in transactions if t.get("id") == transaction_id), None)
+        if not target:
+            return False
+        if (target.get("status") or "confirmed") == "confirmed":
+            rev = dict(target)
+            rev["account_balance_after"] = None
+            old_type = (target.get("type") or "expense").lower()
+            if target.get("is_inter_bank_transfer") or old_type == "transfer":
+                rev["from_account"] = target.get("to_account")
+                rev["to_account"] = target.get("from_account") or target.get("account_name")
+                rev["account_name"] = target.get("to_account")
+            else:
+                rev["type"] = "expense" if old_type == "income" else "income"
+            self.apply_transaction_balance_effect(user_email, rev)
         filtered = [t for t in transactions if t.get("id") != transaction_id]
-        if len(filtered) < orig_len:
-            drive_storage_service.save_transactions(user_email, filtered)
-            return True
-        return False
+        drive_storage_service.save_transactions(user_email, filtered)
+        return True
 
 
 finance_service = FinanceService()

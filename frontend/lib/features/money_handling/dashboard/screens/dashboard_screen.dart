@@ -118,61 +118,73 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       text: existing != null ? existing.balance.toStringAsFixed(2) : '0',
     );
     final last4Ctrl = TextEditingController(text: existing?.last4 ?? '');
+    bool isCreditCard = existing?.isCreditCard ?? false;
 
     final saved = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(existing == null ? 'Add Bank Account' : 'Edit ${existing.name}'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: nameCtrl,
-              decoration: const InputDecoration(labelText: 'Bank Name *', hintText: 'e.g. HDFC, SBI'),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: balCtrl,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(labelText: 'Current Balance', prefixText: '₹ '),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: last4Ctrl,
-              keyboardType: TextInputType.number,
-              maxLength: 4,
-              decoration: const InputDecoration(labelText: 'Last 4 Digits (Optional)', hintText: '1234'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(existing == null ? 'Add Bank Account' : 'Edit ${existing.name}'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(labelText: 'Bank / Card Name *', hintText: 'e.g. HDFC, SBI, Axis CC'),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: balCtrl,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(labelText: 'Current Balance', prefixText: '₹ '),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: last4Ctrl,
+                keyboardType: TextInputType.number,
+                maxLength: 4,
+                decoration: const InputDecoration(labelText: 'Last 4 Digits (Optional)', hintText: '1234'),
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: isCreditCard,
+                onChanged: (v) => setDialogState(() => isCreditCard = v ?? false),
+                title: const Text('Credit Card', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                subtitle: const Text('Track separately under Credit Cards total', style: TextStyle(fontSize: 11.5)),
+                controlAffinity: ListTileControlAffinity.leading,
+              ),
+            ],
+          ),
+          actions: [
+            if (existing != null)
+              TextButton(
+                onPressed: () async {
+                  await ref.read(financeApiServiceProvider).deleteBankAccount(existing.id);
+                  if (ctx.mounted) Navigator.pop(ctx, true);
+                },
+                style: TextButton.styleFrom(foregroundColor: AppColors.expense),
+                child: const Text('Delete'),
+              ),
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            ElevatedButton(
+              onPressed: () async {
+                final name = nameCtrl.text.trim();
+                if (name.isEmpty) return;
+                final bal = double.tryParse(balCtrl.text.trim()) ?? 0.0;
+                final last4 = last4Ctrl.text.trim();
+                await ref.read(financeApiServiceProvider).upsertBankAccount(
+                      id: existing?.id,
+                      name: name,
+                      balance: bal,
+                      accountType: isCreditCard ? 'Credit Card' : 'Savings',
+                      last4: last4.isEmpty ? null : last4,
+                    );
+                if (ctx.mounted) Navigator.pop(ctx, true);
+              },
+              child: const Text('Save'),
             ),
           ],
         ),
-        actions: [
-          if (existing != null)
-            TextButton(
-              onPressed: () async {
-                await ref.read(financeApiServiceProvider).deleteBankAccount(existing.id);
-                if (ctx.mounted) Navigator.pop(ctx, true);
-              },
-              style: TextButton.styleFrom(foregroundColor: AppColors.expense),
-              child: const Text('Delete'),
-            ),
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          ElevatedButton(
-            onPressed: () async {
-              final name = nameCtrl.text.trim();
-              if (name.isEmpty) return;
-              final bal = double.tryParse(balCtrl.text.trim()) ?? 0.0;
-              final last4 = last4Ctrl.text.trim();
-              await ref.read(financeApiServiceProvider).upsertBankAccount(
-                    id: existing?.id,
-                    name: name,
-                    balance: bal,
-                    last4: last4.isEmpty ? null : last4,
-                  );
-              if (ctx.mounted) Navigator.pop(ctx, true);
-            },
-            child: const Text('Save'),
-          ),
-        ],
       ),
     );
     if (saved == true) _loadDashboard();
@@ -202,13 +214,20 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   Widget build(BuildContext context) {
     final currencyFormat = NumberFormat.currency(symbol: '₹', decimalDigits: 0);
     final bankAccounts = _dashboard?.bankAccounts ?? [];
+    final normalBanks = bankAccounts.where((b) => !b.isCreditCard).toList();
+    final creditCards = bankAccounts.where((b) => b.isCreditCard).toList();
+    final bankTotal = normalBanks.fold<double>(0.0, (s, b) => s + b.balance);
+    final creditCardTotal = creditCards.fold<double>(0.0, (s, b) => s + b.balance);
     final toReceiveTotal = (_dashboard?.pendingReturnsToReceive ?? [])
         .fold<double>(0.0, (s, t) => s + t.remainingReturnAmount);
     final toReturnTotal = (_dashboard?.pendingReturnsToReturn ?? [])
         .fold<double>(0.0, (s, t) => s + t.remainingReturnAmount);
     final totalBalanceText = _hideBalance
         ? '₹ •••••'
-        : currencyFormat.format(_dashboard?.totalBankBalance ?? 0.0);
+        : currencyFormat.format(bankTotal);
+    final creditTotalText = _hideBalance
+        ? '₹ •••••'
+        : currencyFormat.format(creditCardTotal);
 
     return Scaffold(
       backgroundColor: _bgLavender,
@@ -246,7 +265,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                               Row(
                                 children: [
                                   Text(
-                                    'Total Balance (${bankAccounts.length} Banks)',
+                                    'Bank Total (${normalBanks.length} Banks)',
                                     style: TextStyle(
                                       color: Colors.white.withValues(alpha: 0.92),
                                       fontSize: 13.5,
@@ -283,7 +302,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                 bankAccounts.isEmpty
                                     ? 'Tap + Add Bank below or map a sender'
                                     : bankAccounts
-                                        .map((b) => '${b.name}: ${_hideBalance ? "••••" : currencyFormat.format(b.balance)}')
+                                        .map((b) => '${b.name}${b.isCreditCard ? " (CC)" : ""}: ${_hideBalance ? "••••" : currencyFormat.format(b.balance)}')
                                         .join('  |  '),
                                 style: TextStyle(
                                   color: Colors.white.withValues(alpha: 0.88),
@@ -293,6 +312,24 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                               ),
+                              if (creditCards.isNotEmpty) ...[
+                                const SizedBox(height: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: 0.2),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Text(
+                                    'Credit Cards (${creditCards.length}): $creditTotalText',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ],
                           ),
                         ),
@@ -438,10 +475,28 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                             crossAxisAlignment: CrossAxisAlignment.start,
                                             mainAxisAlignment: MainAxisAlignment.center,
                                             children: [
-                                              Text(
-                                                b.name,
-                                                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: AppColors.textPrimary),
-                                                overflow: TextOverflow.ellipsis,
+                                              Row(
+                                                children: [
+                                                  Expanded(
+                                                    child: Text(
+                                                      b.name,
+                                                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: AppColors.textPrimary),
+                                                      overflow: TextOverflow.ellipsis,
+                                                    ),
+                                                  ),
+                                                  if (b.isCreditCard)
+                                                    Container(
+                                                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                                      decoration: BoxDecoration(
+                                                        color: AppColors.primaryContainer,
+                                                        borderRadius: BorderRadius.circular(5),
+                                                      ),
+                                                      child: const Text(
+                                                        'CC',
+                                                        style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, color: AppColors.primaryDark),
+                                                      ),
+                                                    ),
+                                                ],
                                               ),
                                               const SizedBox(height: 4),
                                               Text(

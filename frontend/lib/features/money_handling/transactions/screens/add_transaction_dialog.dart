@@ -57,6 +57,7 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
   String? _selectedRepaymentTargetId;
   String? _fromBank;
   String? _toBank;
+  String _initialBalanceText = '';
   DateTime _selectedDate = DateTime.now();
 
   List<String> _categories = [];
@@ -86,6 +87,7 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
       _reasonController.text = ex.reason ?? ex.description ?? '';
       if (ex.accountBalanceAfter != null) {
         _balanceController.text = ex.accountBalanceAfter!.toStringAsFixed(2);
+        _initialBalanceText = _balanceController.text.trim();
       }
       _bankController.text = ex.accountName ?? '';
       _type = ex.isTransfer ? 'transfer' : ex.type;
@@ -286,7 +288,9 @@ class _AddTransactionDialogState extends ConsumerState<AddTransactionDialog> {
 
     final bankName = isTransfer ? (_fromBank ?? _bankController.text.trim()) : _bankController.text.trim();
     final reason = _reasonController.text.trim();
-    final explicitBalance = double.tryParse(_balanceController.text.trim());
+    final balanceText = _balanceController.text.trim();
+    final balanceWasEdited = widget.existing == null || balanceText != _initialBalanceText;
+    final explicitBalance = balanceWasEdited ? double.tryParse(balanceText) : null;
     final api = ref.read(financeApiServiceProvider);
 
     String? confirmReturnTargetId = _returnMode == 'repayment' ? _selectedRepaymentTargetId : null;

@@ -49,6 +49,10 @@ class BankAccountModel {
     );
   }
 
+  bool get isCreditCard =>
+      accountType.toLowerCase() == 'credit card' ||
+      accountType.toLowerCase() == 'credit_card';
+
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,

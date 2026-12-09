@@ -37,11 +37,22 @@ class _MinimeeDashboardScreenState extends ConsumerState<MinimeeDashboardScreen>
   bool _isLoading = true;
   MindfulMood? _todayMood;
   String? _todayMoodNote;
+  late final VoidCallback _syncListener;
 
   @override
   void initState() {
     super.initState();
+    _syncListener = () {
+      if (mounted) _loadHomeData();
+    };
+    ref.read(financeApiServiceProvider).syncTick.addListener(_syncListener);
     _loadHomeData();
+  }
+
+  @override
+  void dispose() {
+    ref.read(financeApiServiceProvider).syncTick.removeListener(_syncListener);
+    super.dispose();
   }
 
   String _todayKey() {
@@ -593,7 +604,7 @@ class _MinimeeDashboardScreenState extends ConsumerState<MinimeeDashboardScreen>
                             children: [
                               _SpaceGridCard(
                                 title: 'Money Tracker',
-                                subtitle: currencyFmt.format(_finance?.remainingBalance ?? 0),
+                                subtitle: currencyFmt.format(_finance?.totalBankBalance ?? 0),
                                 icon: Icons.account_balance_wallet_rounded,
                                 tint: AppColors.accent,
                                 iconBg: AppColors.accentLight,
@@ -709,7 +720,7 @@ class _MinimeeDashboardScreenState extends ConsumerState<MinimeeDashboardScreen>
                                       Expanded(
                                         child: _miniMetric(
                                           'Balance',
-                                          currencyFmt.format(_finance?.remainingBalance ?? 0),
+                                          currencyFmt.format(_finance?.totalBankBalance ?? 0),
                                           AppColors.textPrimary,
                                           AppColors.surfaceVariant,
                                           icon: Icons.savings_outlined,

@@ -1103,10 +1103,9 @@ class FinanceApiService {
         .toList();
 
     final pendingList = allTxns.where((t) => t.status == 'pending_clarification').toList();
-    final pendingToReceive =
-        allTxns.where((t) => t.isReturnPending && t.returnDirection == 'to_receive').toList();
-    final pendingToReturn =
-        allTxns.where((t) => t.isReturnPending && t.returnDirection == 'to_return').toList();
+    final returnsSplit = await getPendingReturnsSplit();
+    final pendingToReceive = returnsSplit['to_receive'] ?? <TransactionModel>[];
+    final pendingToReturn = returnsSplit['to_return'] ?? <TransactionModel>[];
 
     final budgets = await getBudgets();
     final recurring = await getRecurringPayments();
@@ -1317,6 +1316,14 @@ class FinanceApiService {
     final retDir = (data['return_direction'] ?? 'none').toString();
     final retStatus = (retDir == 'to_receive' || retDir == 'to_return') ? 'pending' : 'none';
 
+    String? resolvedBank = (data['account_name'] ?? data['from_account'])?.toString().trim();
+    if ((resolvedBank == null || resolvedBank.isEmpty) && !isTransfer) {
+      final existingBanks = await _db.getBankAccounts();
+      if (existingBanks.length == 1) {
+        resolvedBank = existingBanks.first.name;
+      }
+    }
+
     final newItem = <String, dynamic>{
       'id': data['id'] ?? 'txn_${DateTime.now().microsecondsSinceEpoch}',
       'date': data['date'] ?? DateFormat('yyyy-MM-dd').format(DateTime.now()),
@@ -1328,7 +1335,7 @@ class FinanceApiService {
       'category': primaryCat,
       'categories': isTransfer ? const ['Inter-Bank Transfer'] : cats,
       'payment_method': data['payment_method'] ?? 'UPI',
-      'account_name': data['account_name'] ?? data['from_account'],
+      'account_name': (resolvedBank != null && resolvedBank.isNotEmpty) ? resolvedBank : null,
       'account_balance_after': (data['account_balance_after'] as num?)?.toDouble(),
       'reason': data['reason'],
       'description': data['description'],
@@ -1402,12 +1409,14 @@ class FinanceApiService {
     final wasConfirmed = (oldTxn['status'] ?? 'confirmed') == 'confirmed';
     final balanceRelevantChanged = data.containsKey('amount') ||
         data.containsKey('type') ||
+        data.containsKey('status') ||
         data.containsKey('account_name') ||
         data.containsKey('from_account') ||
         data.containsKey('to_account') ||
         data.containsKey('is_inter_bank_transfer');
+    final explicitNewBalance = data['account_balance_after'] != null;
 
-    if (wasConfirmed && balanceRelevantChanged && data['account_balance_after'] == null) {
+    if (wasConfirmed && balanceRelevantChanged && !explicitNewBalance) {
       final rev = Map<String, dynamic>.from(oldTxn)..['account_balance_after'] = null;
       final oldType = (oldTxn['type'] ?? 'expense').toString().toLowerCase();
       if (oldTxn['is_inter_bank_transfer'] == true || oldType == 'transfer') {
@@ -1421,12 +1430,16 @@ class FinanceApiService {
     }
 
     raw[idx].addAll(data);
+    final isNowConfirmed = (raw[idx]['status'] ?? 'confirmed') == 'confirmed';
 
-    if (wasConfirmed && balanceRelevantChanged && data['account_balance_after'] == null) {
+    if (isNowConfirmed && (balanceRelevantChanged || !wasConfirmed) && !explicitNewBalance) {
       final updatedForBal = Map<String, dynamic>.from(raw[idx])..['account_balance_after'] = null;
       final bals = await _applyBalanceEffect(updatedForBal);
       raw[idx]['account_balance_after'] = bals['account_balance_after'];
       raw[idx]['total_balance_after'] = bals['total_balance_after'];
+    } else if (!isNowConfirmed && wasConfirmed && !explicitNewBalance) {
+      raw[idx]['account_balance_after'] = null;
+      raw[idx]['total_balance_after'] = await getTotalBankBalance();
     }
 
     if (data['return_direction'] == 'to_receive' || data['return_direction'] == 'to_return') {
@@ -1454,8 +1467,24 @@ class FinanceApiService {
 
   Future<void> deleteTransaction(String id) async {
     final raw = await _db.getTransactionsRaw();
-    raw.removeWhere((t) => t['id'] == id);
-    await _db.saveTransactionsRaw(raw);
+    final idx = raw.indexWhere((t) => t['id'] == id);
+    if (idx != -1) {
+      final oldTxn = Map<String, dynamic>.from(raw[idx]);
+      if ((oldTxn['status'] ?? 'confirmed') == 'confirmed') {
+        final rev = Map<String, dynamic>.from(oldTxn)..['account_balance_after'] = null;
+        final oldType = (oldTxn['type'] ?? 'expense').toString().toLowerCase();
+        if (oldTxn['is_inter_bank_transfer'] == true || oldType == 'transfer') {
+          rev['from_account'] = oldTxn['to_account'];
+          rev['to_account'] = oldTxn['from_account'] ?? oldTxn['account_name'];
+          rev['account_name'] = oldTxn['to_account'];
+        } else {
+          rev['type'] = oldType == 'income' ? 'expense' : 'income';
+        }
+        await _applyBalanceEffect(rev);
+      }
+      raw.removeAt(idx);
+      await _db.saveTransactionsRaw(raw);
+    }
     syncTick.value++;
   }
 
@@ -1778,6 +1807,19 @@ class FinanceApiService {
       final type = (t['type'] ?? 'expense').toString();
       final status = (t['status'] ?? 'confirmed').toString();
       if (date.startsWith(currentMonth) && type == 'expense' && status == 'confirmed') {
+        final splits = t['splits'];
+        if (splits is List && splits.isNotEmpty) {
+          for (final sp in splits) {
+            if (sp is Map) {
+              final spCat = (sp['category'] ?? '').toString().trim().toLowerCase();
+              final spAmt = (sp['amount'] as num?)?.toDouble() ?? 0.0;
+              if (spCat.isNotEmpty && spAmt > 0) {
+                spentByCat[spCat] = (spentByCat[spCat] ?? 0.0) + spAmt;
+              }
+            }
+          }
+          continue;
+        }
         final amt = (t['amount'] as num?)?.toDouble() ?? 0.0;
         final catList = <String>{};
         if (t['categories'] is List) {
